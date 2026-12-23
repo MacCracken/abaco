@@ -12,7 +12,7 @@ In your project's `cyrius.cyml`:
 ```toml
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.8.0"                 # pin to a released tag, never a branch
+tag = "2.9.0"                 # pin to a released tag, never a branch
 modules = ["dist/abaco.cyr"]  # the bundle is the only file you name
 ```
 
@@ -48,8 +48,7 @@ a binary that never fetches. `bayan` is needed regardless, for
 HTTPS adds it, together with `-D ABACO_TLS` — see the 2.4.12 note under
 [Upgrading](#upgrading), and the 2.5.0 note for what has changed since.
 
-The bundle needs Cyrius ≥ 6.6.13, and a `-D ABACO_TLS` build ≥ 6.7.9 (2.5.0
-note under [Upgrading](#upgrading)).
+The bundle needs Cyrius ≥ 6.7.19 (2.9.0 note under [Upgrading](#upgrading)).
 
 > **Changed at 6.2.x** — the standalone `json` and `u128` modules were folded
 > into **`bayan`**, and the extended transcendentals abaco calls
@@ -89,7 +88,7 @@ fn main() {
 
 | Domain | Entry points | Module |
 |--------|-------------|--------|
-| Expressions | `Evaluator_new`, `Evaluator_set_variable`, `Evaluator_eval`, `Evaluator_eval_partial` | `eval` |
+| Expressions | `Evaluator_new`, `Evaluator_set_variable`, `Evaluator_eval`, `Evaluator_eval_exact`, `Evaluator_eval_partial`; after one, `eval_err`, `eval_err_at`, `eval_err_name` | `eval` |
 | Units | `UnitRegistry_new`, `UnitRegistry_convert`, `UnitRegistry_find`, `UnitRegistry_list` | `units` |
 | Number theory | `is_prime`, `next_prime`, `prev_prime`, `factor`, `totient`, `mod_pow`, `mod_inverse`, `crt`, `jacobi`, `isqrt`, `iroot`, `is_perfect_power`, `mobius`, `num_divisors`, `sum_divisors`, `carmichael`, `primitive_root`, `abaco_binomial` | `ntheory` |
 | DSP | windows (`window_hann` … symmetric, for FIR design; `window_hann_periodic` … DFT-even, for FFT / STFT), window metrics (`window_enbw` …), biquads (`biquad_design`, `biquad_response`, `biquad_process`), the FFT (`fft_twiddles`, `fft`, `ifft`, `rfft`, `irfft`, `stft_frame`, `magnitude_spectrum`, `power_spectrum`, `bin_frequency`), `amplitude_to_db`, MIDI↔freq, interpolation, chromagram, batch ops — every value argument an **f64 bit pattern** (`time_constant(f64_from(10), f64_from(48000))`, not `48000`), a sample count included (`samples_to_ms(f64_from(441), f64_from(44100))`; `ms_to_samples` returns an f64 too); the plain integers are window indices and sizes (`window_hann(n, size)`), batch lengths `n`, buffer and out pointers, pitch-class numbers and the octave `freq_to_octave` returns | `dsp` |
@@ -101,6 +100,34 @@ fn main() {
 Bump the `tag` and run `cyrius deps`. abaco follows SemVer (post-1.0): patch and
 minor bumps are source-compatible; a major bump documents breaking changes in
 [`CHANGELOG.md`](../../CHANGELOG.md) with a migration section.
+
+### 2.9.0 — exact evaluation, correctly rounded functions, error places
+
+- **Cyrius ≥ 6.7.19**, for ganita's correctly rounded functions. From 6.7.20 to
+  6.7.24 the compiler's dead-code elimination refuses to emit some x86_64
+  programs, one that evaluates expressions among them ("dead-code elimination
+  corrupted … live function body"). Build those with `CYRIUS_DCE=0`.
+- **New: `Evaluator_eval_exact(e, expr)`** returns the exact value of the text,
+  rounded once: `0.1+0.2` is 0.3 and `sin(pi)` 0. Read `eval_err` after it as after
+  `Evaluator_eval`; `ABACO_ERR_UNDECIDED` is its own. It costs 5–60 µs for everyday
+  expressions and rarely more than 1 ms, but a hostile text of 1,024 tokens can
+  take about 0.5 s. A variable is the f64 you set: 0.1 as a variable is not one
+  tenth.
+- **New: `eval_err_at(e)`**, the byte of the text that an error is about (−1 for
+  none), and **`eval_err_name(e)`**, the function or variable (0 for none). The name
+  belongs to the evaluator and lasts until its next evaluation.
+- **Two error codes**, at the end of `EvalErr`: `ABACO_ERR_NOMEM` (8) and
+  `ABACO_ERR_UNDECIDED` (9). If you map codes to messages, add them.
+- **`Evaluator_new` can return 0** and `Evaluator_set_variable` −1, when the
+  allocator refuses memory. Both ended the program before.
+- **Results of the functions move**, mostly by one unit in the last place, and are
+  now the same on x86_64 and aarch64; `x^y` with a non-integer y was up to 302 ulp
+  off. A test that pins the old bits needs the new ones.
+- **`sinh`, `cosh`, `asinh`, `acosh` and `atanh` take 20–35 µs** a call in an
+  expression, from about 1.5 µs.
+- **Tokens are 24 bytes.** Code that walks `eval_toks` by hand must use
+  `tok_type` / `tok_val` / `tok_at`. To find the name behind an error, use
+  `eval_err_name` instead.
 
 ### 2.8.0 — the FFT
 

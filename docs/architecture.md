@@ -15,8 +15,11 @@ abaco
 │                       abaco_binomial, mod_pow
 ├── src/dsp.cyr       — Windows, interpolation, dB, MIDI, chromagram,
 │                       SIMD batch ops, samples↔ms, BPM↔Hz
+├── src/real.cyr      — Exact rationals and proven balls, rounded once
+│                       (internal: `_xr_*`)
 ├── src/eval.cyr      — Tokenizer + recursive-descent parser,
-│                       Evaluator, 43+ built-in functions, variables
+│                       Evaluator, 56 built-in functions, variables,
+│                       exact evaluation, error places
 ├── src/units.cyr     — UnitRegistry (vec + 2 hashmaps),
 │                       reg_add / reg_add_inv / reg_alias / reg_spelling,
 │                       UnitRegistry_find / _convert / _list
@@ -28,7 +31,8 @@ abaco
 ## Dependencies
 
 ```
-ai.cyr     ──► eval.cyr ──► dsp.cyr ──► ntheory.cyr ──► core.cyr
+ai.cyr     ──► eval.cyr ──► real.cyr
+                  └──────► dsp.cyr ──► ntheory.cyr ──► core.cyr
                units.cyr ─► core.cyr
 ```
 
@@ -117,12 +121,17 @@ not have.
                               13.0 * f64
 ```
 
+`Evaluator_eval_exact` runs step 2b over the exact numbers of `src/real.cyr`
+instead of f64s, at rising precision, and rounds once in step 3
+([ADR 0005](adr/0005-exact-evaluation.md)). After a failure `eval_err_at` is the
+byte of the text it is about and `eval_err_name` the name, if there is one.
+
 ## Error categories
 
 | Module  | Error type    | Values |
 |---------|---------------|--------|
 | units   | UnitErr       | UERR_NONE / UERR_UNKNOWN / UERR_INCOMPAT / UERR_CONVERT |
-| eval    | EvalErr       | ABACO_ERR_NONE / DIV_ZERO / UNKNOWN_FN / UNKNOWN_VAR / PARSE / MATH / INVALID / ARITY (2.4.10) |
+| eval    | EvalErr       | ABACO_ERR_NONE / DIV_ZERO / UNKNOWN_FN / UNKNOWN_VAR / PARSE / MATH / INVALID / ARITY (2.4.10) / NOMEM / UNDECIDED (2.9.0) |
 | ai      | AiError       | AI_OK / AI_ERR_PARSE / AI_ERR_UNSUPPORTED / AI_ERR_CURRENCY / AI_ERR_HTTP / AI_ERR_TLS (2.4.12: HTTPS unavailable — including a build without `-D ABACO_TLS` — or the TLS layer refused: certificate, name, protocol; a network failure or timeout during HTTPS stays AI_ERR_HTTP) |
 | ntheory | tagged Result | Ok / Err (from `lib/tagged.cyr`) |
 

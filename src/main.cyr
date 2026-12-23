@@ -4,6 +4,7 @@
 include "src/core.cyr"
 include "src/ntheory.cyr"
 include "src/dsp.cyr"
+include "src/real.cyr"
 include "src/eval.cyr"
 include "src/units.cyr"
 include "src/ai.cyr"

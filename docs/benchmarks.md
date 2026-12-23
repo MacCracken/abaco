@@ -61,6 +61,26 @@ symmetric row: interleaved A/B of the four symmetric rows and
 `kaiser_fill_1024` against 2.4.10, 7 runs each, medians within ±4% with mixed
 signs (1–2 ns on the cosine rows, which report whole ns).
 
+## 2.9.0 against 2.8.0
+
+The machine was too loaded for times, so these are user-mode instructions per call,
+which do not depend on load (`perf_event_open`, 20,000 calls):
+
+| Expression | 2.8.0 | 2.9.0 | |
+|---|---:|---:|---:|
+| `2 + 3` | 3,105 | 3,281 | +5.7 % |
+| `1+2+…+10` | 14,932 | 15,516 | +3.9 % |
+| `sin(1.3)` | 5,256 | 5,816 | +10.7 % |
+| `ln(7.7)` | 4,761 | 5,416 | +13.8 % |
+| `log10(7.7)` | 5,998 | 6,001 | +0.1 % |
+| `2.5^1.7` | 3,527 | 4,597 | +30.3 % |
+| `sinh(1.3)` | 5,649 | 139,198 | ×25 |
+| `acosh(2.3)` | 5,304 | 207,817 | ×39 |
+
+Both on Cyrius 6.7.24. The toolchain alone, on unchanged source, 6.7.18 → 6.7.24:
+`is_prime` −67 %, a unit conversion −59 %, `totient` of a 40-bit semiprime −52 %, a
+1024-point `fft` −20 %.
+
 ## Running
 
 ```bash

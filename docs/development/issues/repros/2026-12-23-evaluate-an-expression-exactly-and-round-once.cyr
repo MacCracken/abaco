@@ -1,0 +1,61 @@
+# The evaluator rounds at every step, so the error of a whole expression has no bound. Each row is an expression with
+# the f64 nearest to its exact value (exact integers and MPFR 4.2, by way of muharrir's scripts/oracle/expr_ref.py).
+#
+# Self-proving: the exit code is the number of rows that come back wrong. check() calls Evaluator_eval_exact (2.9.0), so
+# it is 0. With Evaluator_eval in its place, which may stay as it is, it is 18.
+#
+# Filed with docs/development/issues/2026-12-23-evaluate-an-expression-exactly-and-round-once.md. From abaco's root:
+#   F=docs/development/issues/repros/2026-12-23-evaluate-an-expression-exactly-and-round-once.cyr
+#   cyrius build $F build/exact && build/exact; echo "exit=$?"      # 2.9.0: exit=0
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+include "src/eval.cyr"
+
+var wrong: i64[1] = { 0 };
+
+# Prints a row that comes back wrong: the text, how many units in the last place it is off, and what kind it is.
+fn check(e, text: cstring, want, kind): i64 {
+    var got = Evaluator_eval_exact(e, text);
+    if (eval_err(e) == ABACO_ERR_NONE && got == want) { return 0; }
+    wrong[kind] = wrong[kind] + 1;
+    print(text, strlen(text));
+    if (eval_err(e) != ABACO_ERR_NONE) {
+        print(": refused, code ", 16);
+        println_int(eval_err(e));
+        return 1;
+    }
+    print(": off by ", 9);
+    println_int(got - want);
+    return 1;
+}
+
+fn main(): i64 {
+    alloc_init();
+    var e = Evaluator_new();
+    check(e, "0.1+0.2", 0x3FD3333333333333, 0);
+    check(e, "0.1+0.2-0.3", 0x0000000000000000, 0);
+    check(e, "0.1*3", 0x3FD3333333333333, 0);
+    check(e, "4.35*100", 0x407B300000000000, 0);
+    check(e, "1.005*1000", 0x408F680000000000, 0);
+    check(e, "1e16+1-1e16", 0x3FF0000000000000, 0);
+    check(e, "sin(pi)", 0x0000000000000000, 0);
+    check(e, "cos(pi/2)", 0x0000000000000000, 0);
+    check(e, "sin(pi/6)", 0x3FE0000000000000, 0);
+    check(e, "sqrt(2)^2", 0x4000000000000000, 0);
+    check(e, "sqrt(3)^2", 0x4008000000000000, 0);
+    check(e, "exp(ln(3))", 0x4008000000000000, 0);
+    check(e, "5.5 % 0.1", 0x0000000000000000, 0);
+    check(e, "1e308*10/100", 0x7FAC7B1F3CAC7433, 0);
+    check(e, "exp(710)/exp(700)", 0x40D5829DCF950560, 0);
+    check(e, "factorial(sqrt(3)^2)", 0x4018000000000000, 0);
+    check(e, "mean(0.1,0.2,0.3)*3", 0x3FE3333333333333, 0);
+    check(e, "round(0.5-2^-60)", 0x0000000000000000, 0);
+    print("wrong: ", 7);
+    println_int(wrong[0]);
+    return wrong[0];
+}
+
+var r = main();
+sys_exit_group(r);

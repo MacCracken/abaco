@@ -99,6 +99,7 @@ Numbers roll up from the per-tier tables below.
 | `0002-eval-pow-precision-fast-path.md` | 2026-05-26 | ✅ Accepted |
 | `0003-deterministic-miller-rabin.md` | 2026-05-26 | ✅ Accepted |
 | `0004-error-handling-defer-sakshi.md` | 2026-05-26 | ✅ Accepted — **new 2.2.3** (user-ratified defer) |
+| `0005-exact-evaluation.md` | 2026-12-23 | ✅ Accepted — **new 2.9.0** |
 
 ---
 
@@ -130,6 +131,7 @@ Periodic, timestamped — supersede with a new dated doc, don't edit in place.
 |---|---|---|
 | `2026-04-14.md` | 2026-04-14 | 🔵 Dated artifact |
 | `2026-05-26-audit.md` | 2026-05-26 | 🔵 Dated artifact — **new 2.2.3** (P(-1) hardening) |
+| `2026-12-23-exact-evaluation-audit.md` | 2026-12-23 | 🔵 Dated artifact — **new 2.9.0** (its own changes) |
 
 Open-item trail: LOW-9b regression tests landed in 2.2.2; **MED-4 fixed** and
 **LOW-8 documented (upstream)** in 2.2.3. Remaining: LOW-8 awaits a seeded hash

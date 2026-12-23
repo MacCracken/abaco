@@ -1,0 +1,90 @@
+# The evaluator's functions are not correctly rounded, and several give other bits on aarch64 than on x86_64. Each row
+# is an expression whose arguments are exact f64s, so that only the function can be off, with the correctly rounded
+# result (MPFR 4.2, 53 bits, by way of muharrir's scripts/oracle/expr_ref.py).
+#
+# Self-proving: the exit code is the number of wrong rows of kind 0, those that ganita's _cr tier repairs. Kind 1 waits
+# for ganita's G-6 (sinh, cosh, asinh, acosh, atanh) or is rounded twice here (deg, rad); it is printed and not counted.
+#
+# Filed with docs/development/issues/2026-12-23-evaluator-functions-misround-and-differ-by-target.md. From abaco's root:
+#   F=docs/development/issues/repros/2026-12-23-evaluator-functions-misround-and-differ-by-target.cyr
+#   cyrius build $F build/misround && build/misround; echo "exit=$?"                            # 2.8.0: exit=20
+#   cyrius build --aarch64 $F build/misround-arm && qemu-aarch64 build/misround-arm; echo "exit=$?"    # 2.8.0: exit=26
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+include "src/eval.cyr"
+
+var wrong: i64[2] = { 0, 0 };
+
+# Prints a row that comes back wrong: the text, how many units in the last place it is off, and what kind it is.
+fn check(e, text: cstring, want, kind): i64 {
+    var got = Evaluator_eval(e, text);
+    if (eval_err(e) == ABACO_ERR_NONE && got == want) { return 0; }
+    wrong[kind] = wrong[kind] + 1;
+    print(text, strlen(text));
+    if (eval_err(e) != ABACO_ERR_NONE) {
+        print(": refused, code ", 16);
+        println_int(eval_err(e));
+        return 1;
+    }
+    print(": off by ", 9);
+    println_int(got - want);
+    return 1;
+}
+
+fn main(): i64 {
+    alloc_init();
+    var e = Evaluator_new();
+    check(e, "sin(18.0)", 0xBFE8081668131E26, 0);
+    check(e, "sin(38.625)", 0x3FE992AD727CC9E2, 0);
+    check(e, "sin(44.625)", 0x3FE32DF78AF42EAC, 0);
+    check(e, "cos(8.625)", 0xBFE64CB9DEA9AD0B, 0);
+    check(e, "cos(10.5)", 0xBFDE6F3270721E39, 0);
+    check(e, "cos(25.875)", 0x3FE7950AC6249E31, 0);
+    check(e, "tan(1.875)", 0xC0097B5E8AE9A21C, 0);
+    check(e, "tan(8.25)", 0xC00322426191607F, 0);
+    check(e, "tan(14.625)", 0xBFFE277297D4FF85, 0);
+    check(e, "log(6.75)", 0x3FEA89A810D846FD, 0);
+    check(e, "log(42.75)", 0x3FFA185078D3EF0F, 0);
+    check(e, "log(43.875)", 0x3FFA46857800574E, 0);
+    check(e, "ln(3.0)", 0x3FF193EA7AAD030B, 0);
+    check(e, "ln(6.75)", 0x3FFE8D7C710CCF31, 0);
+    check(e, "ln(42.75)", 0x400E0AFF0134993F, 0);
+    check(e, "asin(0.421875)", 0x3FDBDF6F47AE6904, 0);
+    check(e, "asin(0.96875)", 0x3FF51F4BD13F8591, 0);
+    check(e, "asin(0.0625)", 0x3FB002ABDE953619, 0);
+    check(e, "acos(0.09375)", 0x3FF7A16AC1B2EEC5, 0);
+    check(e, "acos(0.125)", 0x3FF720A392C1D955, 0);
+    check(e, "acos(0.46875)", 0x3FF153A52890B55B, 0);
+    check(e, "atan(0.375)", 0x3FD6F61941E4DEF1, 0);
+    check(e, "atan(3.75)", 0x3FF4F68DEA672617, 0);
+    check(e, "tanh(0.359375)", 0x3FD60EF7120502A9, 0);
+    check(e, "tanh(0.53125)", 0x3FDF20211A36475E, 0);
+    check(e, "tanh(0.046875)", 0x3FA7FB8102F83CFC, 0);
+    check(e, "631.75^63.625", 0x64EE3492EB619D73, 0);
+    check(e, "583.25^63.625", 0x6477FE945BAE4CB7, 0);
+    check(e, "340.75^63.625", 0x6163062B981E2E5D, 0);
+    check(e, "sinh(49.875)", 0x445F0134372844C3, 1);
+    check(e, "sinh(0.046875)", 0x3FA8024010336ABF, 1);
+    check(e, "cosh(49.875)", 0x445F0134372844C3, 1);
+    check(e, "cosh(0.140625)", 0x3FF0289118E25F8B, 1);
+    check(e, "asinh(21.375)", 0x400E0C1DA5D7AEDC, 1);
+    check(e, "asinh(35.625)", 0x401110C8FF5CEA80, 1);
+    check(e, "acosh(3.0)", 0x3FFC34366179D427, 1);
+    check(e, "acosh(3.375)", 0x3FFE307989BDE885, 1);
+    check(e, "atanh(0.015625)", 0x3F9000555888AD1D, 1);
+    check(e, "atanh(0.109375)", 0x3FBC1CCA4EE78E03, 1);
+    check(e, "deg(1.125)", 0x40501D4BCED81D1B, 1);
+    check(e, "deg(2.25)", 0x40601D4BCED81D1B, 1);
+    check(e, "rad(1.875)", 0x3FA0C152382D7366, 1);
+    check(e, "rad(3.75)", 0x3FB0C152382D7366, 1);
+    print("wrong: ", 7);
+    println_int(wrong[0]);
+    print("wrong, and waiting for ganita or rounded twice: ", 48);
+    println_int(wrong[1]);
+    return wrong[0];
+}
+
+var r = main();
+sys_exit_group(r);

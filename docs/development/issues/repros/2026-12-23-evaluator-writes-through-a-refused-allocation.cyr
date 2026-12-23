@@ -1,0 +1,27 @@
+# Evaluator_new writes through what alloc() returned without a look at it, so a refused allocation ends the program.
+#
+# Self-proving: exit 139 (SIGSEGV) on 2.8.0; 0 once Evaluator_new returns 0. alloc_push needs cyrius 6.7.19 or later, so
+# the pin moves first (2026-12-23-bump-to-cyrius-6.7.24.md).
+#
+# Filed with docs/development/issues/2026-12-23-evaluator-writes-through-a-refused-allocation.md. From abaco's root:
+#   F=docs/development/issues/repros/2026-12-23-evaluator-writes-through-a-refused-allocation.cyr
+#   cyrius build $F build/refused && build/refused; echo "exit=$?"
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+include "src/eval.cyr"
+
+fn main(): i64 {
+    alloc_init();
+    var none = test_allocator();
+    test_allocator_fail_after(none, 0);           # every request is refused
+    alloc_push(none);
+    var e = Evaluator_new();
+    alloc_pop();
+    println("still running");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

@@ -5,6 +5,77 @@ All notable changes to Abaco will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.0] — 2026-12-23
+
+**Correctly rounded functions, exact evaluation, and errors that say where.**
+On Cyrius 6.7.24. Five filed issues are closed
+([`docs/development/issues/`](docs/development/issues/)), and the changes were
+reviewed ([`docs/audit/2026-12-23-exact-evaluation-audit.md`](docs/audit/2026-12-23-exact-evaluation-audit.md)).
+The P(-1) review of the 2.8.0 changes is still open.
+
+Suite 2723 → **5189** asserts in 11 files; fuzz 4/4; fmt / lint / vet clean;
+aarch64 (qemu) green.
+
+### Added
+
+- **`Evaluator_eval_exact(e, expr)`** takes the text for the real number that it
+  describes and rounds that once, ties to even: `0.1+0.2` is 0.3, `1e16+1-1e16`
+  is 1, `sin(pi)` is 0, `factorial(sqrt(3)^2)` is 6. It has the grammar,
+  functions, variables and error codes of `Evaluator_eval`, and the same bits on
+  every target. A variable is the f64 it holds, exactly. How it works, and the one
+  convention it needs: [ADR 0005](docs/adr/0005-exact-evaluation.md).
+  - About 75,000 random texts agree with a reference on Python integers and MPFR,
+    in value, code and place; about 1 in 2,000 is refused as undecided.
+  - It costs 5–60 µs for everyday expressions, and about 1 ms where only the last
+    pass decides, such as `floor(4*atan(1)/pi)`.
+- **`src/real.cyr`**: the exact rationals and proven bounds under it. Internal.
+- **`eval_err_at(e)` and `eval_err_name(e)`**: after a failure, the byte of the
+  text it is about, and the function or variable in question (0 if there is none).
+  For `1+foo(2)` they are 2 and `foo`; for `2*(3`, 4 and 0.
+- **Two error codes at the end of `EvalErr`**: `ABACO_ERR_NOMEM` (8), the
+  allocator refused memory; `ABACO_ERR_UNDECIDED` (9), from
+  `Evaluator_eval_exact` alone.
+- **Tests:** `test_eval_exact` (1196) and `test_eval_errors` (742), which refuses
+  every allocation of an evaluation in turn. `test_eval` gains 264 function rows
+  with MPFR's bits; 121 of them fail on 2.8.0. `fuzz_eval` checks every error's
+  place, and exact a/b ± c/d against one division of integers.
+- **Bench rows:** 14 `eval_*` rows for the functions, 10 `exact_*`.
+
+### Changed
+
+- **The evaluator's functions of real numbers are correctly rounded**, so they
+  give the same bits on x86_64 and aarch64. Results move by one unit in many
+  places (`log10`, `acos`, `sinh`, …). `x^y` with a non-integer y was up to
+  302 ulp off. `deg` and `rad` round once.
+  - `sin`, `cos`, `tan`, `exp`, `ln`, `log2`, `log10`, `asin`, `acos`, `atan`,
+    `atan2`, `tanh` and `^` use ganita's correctly rounded functions: about 10 %
+    more instructions a call, 30 % for `^`.
+  - **`sinh`, `cosh`, `asinh`, `acosh` and `atanh` now take 20–35 µs, from about
+    1.5 µs.** ganita has no such function for them yet, so they go through
+    `src/real.cyr`.
+- **Cyrius 6.7.18 → 6.7.24**, stdlib re-vendored (bayan 1.11.1 → 1.11.7, sigil
+  3.14.9 for TLS builds); `cyrius.lock` 41 → 38 files. The bundle now needs
+  ≥ 6.7.19, for ganita's functions. What the stdlib brings:
+  - bayan no longer pulls its Unicode tables into every binary: the smoke binary
+    is 429,560 → 25,256 B;
+  - fewer instructions for unchanged source: `is_prime` −67 %, a unit conversion
+    −59 %, `totient` of a 40-bit semiprime −52 %, a 1024-point `fft` −20 %;
+  - a rates body with a raw control character inside a string is
+    `AI_ERR_CURRENCY`, as RFC 8259 requires.
+- **A token is 24 bytes, not 16**, and carries its place in the text. Read tokens
+  through `tok_type` / `tok_val` / `tok_at`.
+- **CI and `fuzz/run.sh` build the x86_64 fuzz and bench programs without DCE.** From 6.7.20 the
+  toolchain's DCE refuses to emit them (cyrius issue
+  2026-12-23-dce-refuses-a-live-fn-after-a-dead-jump-table). The smoke build, the
+  release and the aarch64 job keep it.
+
+### Fixed
+
+- **A refused allocation no longer ends the program.** `Evaluator_new` returns 0,
+  `Evaluator_set_variable` −1, a `Value_*` constructor 0, and an evaluation sets
+  `ABACO_ERR_NOMEM`. Through 2.8.0 each wrote through address 0.
+- `test_ccy_tls` no longer reads 16 flags that sigil 3.14 removed.
+
 ## [2.8.0] — 2026-10-31
 
 **The FFT: complex and real transforms, the STFT frame and the spectra.**

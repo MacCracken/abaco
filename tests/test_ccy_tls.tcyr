@@ -56,7 +56,7 @@ enum TlsTest {
     MT_ROUNDS = 2;          # rounds, each with fresh threads
     MT_WAIT_S = 120;        # the threaded child is killed past this (qemu is slow)
     FD_LOOPS = 2;           # error-path loop count for the fd-leak check
-    SNAP_N = 35;            # lazy-init flags in the snapshot
+    SNAP_N = 20;            # once-guards in the snapshot
     STALL_KIDS = 5;         # timed children: 2 drips (deadline), 3 CCS (refused)
     STALL_MS = 1500;        # the deadline the stall cases run under
     STALL_WAIT_S = 60;      # a stall child is killed past this
@@ -572,48 +572,40 @@ fn _srv_start(certf, keyf, out) {
 }
 
 # ================================================================
-# Lazy-init flags of the native TLS client (Cyrius 6.6.20: sigil 3.13.10 and
-# tls_native). After abaco_tls_init() a fetch must flip none of them: one that
-# flips is an initialiser a worker thread would run first. _ecs256_inited /
-# _ecs384_inited are sigil's kept names (3.13.8), set when its constant-time
-# engine's init publishes; _xp_alloced went with sigil 3.13.6.
+# The once-guards of the native TLS client (Cyrius 6.7.24: sigil 3.14.9 and
+# tls_native). After abaco_tls_init() a fetch must move none of them: one that
+# moves is an initialiser a worker thread would run first. Each guards tables
+# that every thread shares. The 16 flags sigil 3.14.0 dropped (_onc_*, _ptd_*,
+# _p256_inv_* and the like) guarded working buffers; those are per call now,
+# on the caller's stack (sigil's ADR 0010), so nothing took their place. What
+# sigil published since the last list is new here: _sha_ni_inited and the
+# constant-time EC tables' _ect256_inited / _ect384_inited, for which
+# _ecs256_inited / _ecs384_inited were older names. Not listed:
+# _ghash_clmul_inited (3.14), which the first AES-GCM record does move. It
+# guards a CPU probe, not a table, claimed by one thread while the others wait;
+# the threaded case below runs it cold.
 # ================================================================
 fn _snap(out) {
     store64(out, _crypto_tls_inited);
     store64(out + 8, _sha256_inited);
     store64(out + 16, _sha_ni_K);
-    store64(out + 24, _sha512_inited);
-    store64(out + 32, _aes_inited);
-    store64(out + 40, _ed25519_inited);
-    store64(out + 48, _ed_p_inited);
-    store64(out + 56, _p256_inited);
-    store64(out + 64, _onc_inited);
-    store64(out + 72, _p256_inv_inited);
-    store64(out + 80, _p256fi_inited);
-    store64(out + 88, _p256_ninv_inited);
-    store64(out + 96, _p256si_inited);
-    store64(out + 104, _ptd_inited);
-    store64(out + 112, _pta_inited);
-    store64(out + 120, _ptm_inited);
-    store64(out + 128, _p256_Gt_inited);
-    store64(out + 136, _ecq_inited);
-    store64(out + 144, _ecv_inited);
-    store64(out + 152, _ecs256_inited);
-    store64(out + 160, _p384_inited);
-    store64(out + 168, _p384_inv_inited);
-    store64(out + 176, _p384_ninv_inited);
-    store64(out + 184, _onc384_inited);
-    store64(out + 192, _ptd384_inited);
-    store64(out + 200, _pta384_inited);
-    store64(out + 208, _ptm384_inited);
-    store64(out + 216, _p384_Gt_inited);
-    store64(out + 224, _ecq384_inited);
-    store64(out + 232, _ecv384_inited);
-    store64(out + 240, _ecs384_inited);
-    store64(out + 248, _x509_oids_inited);
-    store64(out + 256, _x509_mdays_inited);
-    store64(out + 264, _pem_inited);
-    store64(out + 272, _tn_ca_len);
+    store64(out + 24, _sha_ni_inited);
+    store64(out + 32, _sha512_inited);
+    store64(out + 40, _aes_inited);
+    store64(out + 48, _ed25519_inited);
+    store64(out + 56, _ed_p_inited);
+    store64(out + 64, _p256_inited);
+    store64(out + 72, _p256_Gt_inited);
+    store64(out + 80, _ecv_inited);
+    store64(out + 88, _ect256_inited);
+    store64(out + 96, _p384_inited);
+    store64(out + 104, _p384_Gt_inited);
+    store64(out + 112, _ecv384_inited);
+    store64(out + 120, _ect384_inited);
+    store64(out + 128, _x509_oids_inited);
+    store64(out + 136, _x509_mdays_inited);
+    store64(out + 144, _pem_inited);
+    store64(out + 152, _tn_ca_len);
     return 0;
 }
 

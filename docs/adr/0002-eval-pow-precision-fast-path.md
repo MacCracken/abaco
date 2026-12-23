@@ -49,3 +49,9 @@ was correctly rounded; one subnormal was 1 ulp off. Exact cases stay exact, and
 the cost is a few extra multiplies per step on a path already bounded at 63
 steps. See `docs/sources.md` (Integer exponents).
 
+## Update — 2.9.0: the other path is correctly rounded
+
+A non-integer exponent no longer goes through `exp2(y · log2 |x|)`, which lost up
+to 302 ulp to the rounding of the logarithm. It ends in `ganita_f64_pow_cr`
+(Cyrius 6.7.19 and later), the f64 nearest to the exact power. Whole exponents
+keep `_pow_int_dd`.

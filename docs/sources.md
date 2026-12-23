@@ -642,14 +642,23 @@ source. No magic numbers.
     American Statistician* 37(3), 242–247.
   - Higham, N. J. (2002). *Accuracy and Stability of Numerical Algorithms*,
     2nd ed., SIAM, §1.9 (two-pass variance) and ch. 4 (summation).
-- **log10 of an exact power of ten (`_eval_log10`)** — `ln(x) / ln(10)`
-  carries three roundings, so `log(1000)` was 2.9999999999999996 through 2.4.8.
-  When x is exactly the double that the literal `1ek` reads as (−323 ≤ k ≤
-  308, compared with the correctly rounded `_pow_int_dd(10, k)`), the answer
-  is k; elsewhere the quotient stands, within ~2 ulp.
-  - fdlibm `e_log10.c` (Sun Microsystems, 1993) guarantees log10(10ᴺ) = N
-    for N = 0..22, the exactly representable powers; abaco extends the exact
-    answer to every k whose literal `1ek` is a double.
+- **Correctly rounded functions (2.9.0).** `sin`, `cos`, `tan`, `exp`, `ln`,
+  `log2`, `log` / `log10`, `asin`, `acos`, `atan`, `atan2`, `tanh` and `x^y` with a
+  non-integer y are ganita's `ganita_f64_*_cr` (Cyrius 6.7.19 and later): the f64
+  nearest to the exact result, so the same bits on every target. Their sources are
+  in ganita's own `docs/sources.md`. `sinh`, `cosh`, `asinh`, `acosh` and `atanh`
+  have no such function there and go through exact real arithmetic, below.
+  Through 2.8.0 up to half of the results were one unit off, `x^y` was up to
+  302 ulp off, and eleven functions gave other bits on aarch64 than on x86_64.
+- **Angle conversion (`_eval_angle`, 2.9.0).** `deg` is x·(180/π) and `rad`
+  x·(π/180), rounded once. The factor is a pair of f64s: the nearest one and the
+  one nearest to what that leaves (relative error 2.9·10⁻³³ and 7.7·10⁻³⁴). The
+  product with x is a double-double (Dekker's two-product). Where its error could
+  still change the rounding, the value comes from exact real arithmetic.
+  - Ziv, A. (1991). "Fast evaluation of elementary mathematical functions with
+    correctly rounded last bit." *ACM Transactions on Mathematical Software*
+    17(3), 410–423 — the rounding test, and a second, more precise pass when it
+    fails.
 - **Floored modulo, exact (`_eval_mod`)** — `%` follows `a − ⌊a/b⌋·b`
   (the result takes b's sign) but is computed by binary long division: each
   step subtracts the largest |b|·2^k ≤ r, and that subtraction is exact by
@@ -691,6 +700,48 @@ source. No magic numbers.
   `a / gcd(a, b) ≤ ⌊i64_MAX / b⌋` before forming `(a / gcd) · b`, which for
   positive operands is exactly the condition that the product fits.
   - Knuth, *TAOCP Vol. 2* (3rd ed.), §4.5.2 — `lcm(u, v) = u·v / gcd(u, v)`.
+
+## Exact real arithmetic — `src/real.cyr`
+
+`Evaluator_eval_exact` and five hyperbolics of `Evaluator_eval`. What was decided
+and what it refuses: [ADR 0005](adr/0005-exact-evaluation.md). First written for
+muharrir (`scripts/oracle/exact/`), same author and licence.
+
+- **Balls** — a midpoint and a radius, each step's radius bounded from its
+  operands' and the working precision; and **a rising precision until both ends
+  round alike**.
+  - van der Hoeven, J. (2010). "Ball arithmetic." *Logical Approaches to Barriers
+    in Computing and Complexity*, 179–208.
+  - Johansson, F. (2017). "Arb: efficient arbitrary-precision midpoint-radius
+    interval arithmetic." *IEEE Transactions on Computers* 66(8), 1281–1292.
+  - Ziv (1991), above.
+- **No method decides equality** for these expressions, so there is a stated
+  convention and `ABACO_ERR_UNDECIDED`.
+  - Richardson, D. (1968). "Some undecidable problems involving elementary
+    functions of a real variable." *Journal of Symbolic Logic* 33(4), 514–520.
+- **Naturals** in 28-bit limbs: division is algorithm D, powers are binary, the
+  square root is Newton's iteration on integers. The gcd is Lehmer's: Euclid's
+  quotients from the first 60 bits of both numbers for as long as those bits
+  decide them, about 28 bits of the numbers a round.
+  - Knuth, D. E. *TAOCP Vol. 2* (3rd ed.), §4.3.1 (algorithm D), §4.5.2
+    (algorithm L), §4.6.3 (powers).
+  - Lehmer, D. H. (1938). "Euclid's algorithm for large numbers." *American
+    Mathematical Monthly* 45(4), 227–233.
+- **π** by Machin's formula, π/4 = 4·arctan(1/5) − arctan(1/239) (J. Machin,
+  1706), and ln 2 = 18·artanh(1/26) − 2·artanh(1/4801) + 8·artanh(1/8749), which is
+  the identity (27/25)⁹·(4800/4802)·(8750/8748)⁴ = 2. **Exponential, sine, cosine
+  and arctangent** by argument reduction and the Taylor series, the logarithm by
+  the one of artanh, each with the tail's bound in the radius; the hyperbolics and
+  their inverses from those.
+  - Brent, R. P. & Zimmermann, P. (2010). *Modern Computer Arithmetic*, Cambridge
+    University Press, ch. 4.
+- **tan at a pole** is ±∞ by the sign of the sine: IEEE 754-2019 §9.2, tanPi.
+- **isprime past i64** — the strong test to the first 13 prime bases proves n
+  prime below 3317044064679887385961981. A failed test proves n composite at any
+  size.
+  - Sorenson, J. & Webster, J. (2017). "Strong pseudoprimes to twelve prime
+    bases." *Mathematics of Computation* 86(304), 985–1003.
+- **Checked** against Python integers and MPFR 4.2 at 12,000 bits.
 
 ## Natural language, history, currency — `src/ai.cyr`
 

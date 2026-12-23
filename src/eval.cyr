@@ -1,6 +1,12 @@
 # abaco::eval - Expression evaluator
 # Ported from rust-old/src/eval.rs (1562 lines)
 # Recursive descent parser with 43+ math functions
+#
+# One parser, two arithmetics: Evaluator_eval computes in f64 as it parses, and
+# Evaluator_eval_exact runs the same parser over exact reals (src/real.cyr) and
+# rounds once. So both have one grammar, one set of names and one set of errors.
+
+include "src/real.cyr"
 
 # -- Token types --
 enum TokType {
@@ -31,19 +37,27 @@ enum EvalErr {
     # mean(). Through 2.4.9 that was ABACO_ERR_UNKNOWN_FN, as if the name were
     # unknown. Appended, so every earlier code keeps its value.
     ABACO_ERR_ARITY;
+    # The allocator refused memory (2.9.0). The evaluator stays usable: the next
+    # evaluation asks again.
+    ABACO_ERR_NOMEM;
+    # Evaluator_eval_exact could not decide a sign, a rounding or an equality
+    # (2.9.0). Evaluator_eval never sets it.
+    ABACO_ERR_UNDECIDED;
 }
 
 # -- Token storage --
-# Tokens stored as array of { type, value_or_ptr }
+# Tokens stored as array of { type, value_or_ptr, offset }
 # For NUMBER: value is f64 bits
 # For IDENT: value is pointer to null-terminated string
+# offset: the byte of the text the token starts at (2.9.0); an inserted `*` has
+# its right operand's
 
 # Per-expression token cap. Raised 512 -> 1024 at 2.4.0: at 512, reaching
 # ABACO_MAX_DEPTH through a right-associative '^' chain needed >= 256 operators
 # at 2 tokens each = >= 513 tokens, so the token cap always fired first and
 # parse_power's depth guard was structurally UNREACHABLE (fix-audit T-1). 1024
 # makes it reachable — and accepting longer expressions is a user-visible
-# improvement, which is why 2.4.0 is a minor rather than a patch. Costs 16 KB
+# improvement, which is why 2.4.0 is a minor rather than a patch. Costs 24 KB
 # per tok_alloc.
 var ABACO_MAX_TOKENS = 1024;
 
@@ -76,9 +90,13 @@ var ABACO_POW10_MAX = 340;
 # the one magnitude that cannot be negated without overflowing.
 var ABACO_I64_MIN = (0 - 9223372036854775807) - 1;
 
-# Token array: each token is 16 bytes (type + value)
-fn tok_alloc() { return alloc(ABACO_MAX_TOKENS * 16); }
-fn _tok_alloc_a(a) { return _eval_alloc(a, ABACO_MAX_TOKENS * 16); }
+# Bytes per token: type, value, offset. Through 2.8.0 a token was 16 bytes and
+# did not know where it came from.
+enum TokLayout { ABACO_TOK_SIZE = 24; }
+
+# Room for ABACO_MAX_TOKENS tokens, or 0 when the allocator refuses it.
+fn tok_alloc() { return alloc(ABACO_MAX_TOKENS * ABACO_TOK_SIZE); }
+fn _tok_alloc_a(a) { return _eval_alloc(a, ABACO_MAX_TOKENS * ABACO_TOK_SIZE); }
 
 # Per-evaluation scratch — token arrays, identifier strings, argument buffers.
 # Through 2.4.8 every Evaluator_eval took them straight from the never-freeing
@@ -93,43 +111,58 @@ fn _tok_alloc_a(a) { return _eval_alloc(a, ABACO_MAX_TOKENS * 16); }
 # The arena is passed down explicitly (`a`, 0 = plain alloc), never through a
 # global: the first cut parked it in one, and two Evaluators on two threads then
 # allocated from each other's arena and crashed (2.4.9 final review). Every
-# request is bounded (tokens 16 KB, arguments 256 B, identifiers
+# request is bounded (tokens 24 KB, arguments 256 B, identifiers
 # ABACO_MAX_IDENT), so none exceeds a chunk and the arena never chains an
-# oversize one per evaluation.
+# oversize one per evaluation. Every request can be refused, and its caller
+# looks: through 2.8.0 a 0 was written through.
 enum EvalArena { ABACO_EVAL_ARENA_CHUNK = 65536; ABACO_MAX_IDENT = 4096; }
 
 fn _eval_alloc(a, size) {
     if (a != 0) { return arena_alloc(a, size); }
     return alloc(size);
 }
-fn tok_type(toks, i) { return load64(toks + i * 16); }
-fn tok_val(toks, i) { return load64(toks + i * 16 + 8); }
-fn tok_set(toks, i, typ, val) {
-    store64(toks + i * 16, typ);
-    store64(toks + i * 16 + 8, val);
+fn tok_type(toks, i) { return load64(toks + i * ABACO_TOK_SIZE); }
+fn tok_val(toks, i) { return load64(toks + i * ABACO_TOK_SIZE + 8); }
+fn tok_at(toks, i) { return load64(toks + i * ABACO_TOK_SIZE + 16); }
+fn tok_set_at(toks, i, typ, val, at) {
+    var t = toks + i * ABACO_TOK_SIZE;
+    store64(t, typ);
+    store64(t + 8, val);
+    store64(t + 16, at);
     return 0;
 }
+fn tok_set(toks, i, typ, val) { return tok_set_at(toks, i, typ, val, 0); }
 
 # -- Evaluator state --
-# { variables_map, tokens, token_count, pos, error, depth, arena }
-struct Evaluator { vars; toks; ntoks; pos; err; depth; arena; }
+# { variables_map, tokens, token_count, pos, error, depth, arena,
+#   error_offset, error_name, text, exact_reals, in_exact_pass }
+struct Evaluator { vars; toks; ntoks; pos; err; depth; arena; err_at; err_name; text; real; exact; }
 
 # Build a fresh evaluator with empty variable map and no pending expression.
 # Call Evaluator_set_variable to install user vars, then Evaluator_eval.
+# Returns 0 when the allocator refuses the memory.
 fn Evaluator_new() {
-    var e = alloc(56);
-    store64(e, map_new());
+    var e = alloc(sizeof(Evaluator));
+    if (e == 0) { return 0; }
+    var vars = map_new();
+    if (vars == 0) { return 0; }
+    store64(e, vars);
     store64(e + 8, 0);
     store64(e + 16, 0);
     store64(e + 24, 0);
     store64(e + 32, ABACO_ERR_NONE);
     store64(e + 40, 0);
     store64(e + 48, 0);   # arena, created on first evaluation
+    store64(e + 56, 0 - 1);
+    store64(e + 64, 0);
+    store64(e + 72, 0);
+    store64(e + 80, 0);   # exact reals, created when first needed
+    store64(e + 88, 0);
     return e;
 }
 
 # Start an evaluation: rewind this evaluator's arena (creating it on first
-# use) and return it.
+# use) and return it, or 0 when the allocator refuses it.
 fn _eval_begin(e) {
     var a = load64(e + 48);
     if (a == 0) {
@@ -149,6 +182,26 @@ fn eval_pos(e) { return load64(e + 24); }
 fn eval_err(e) { return load64(e + 32); }
 fn eval_depth(e) { return load64(e + 40); }
 
+# After a failure (eval_err(e) != ABACO_ERR_NONE): the byte of the expression's
+# text it happened at, and the name it is about (2.9.0; through 2.8.0 the code
+# was all there was).
+#
+#   UNKNOWN_FN, UNKNOWN_VAR, ARITY   the name, and where it starts
+#   MATH                             the function and where its name starts, or
+#                                    the `!`, which has no name
+#   DIV_ZERO                         the `/` or `%`
+#   PARSE, INVALID                   the token or byte that has no place there;
+#                                    the text's length when it ended too soon
+#
+# eval_err_at is -1 when there was no failure and for ABACO_ERR_NOMEM, which has
+# no place in the text. eval_err_name is 0 where there is no name; the string is
+# the evaluator's and lasts until its next evaluation.
+#
+# After ABACO_ERR_UNDECIDED they are the operator or function that could not be
+# decided, or -1 when it was the rounding of the result.
+fn eval_err_at(e) { return load64(e + 56); }
+fn eval_err_name(e) { return load64(e + 64); }
+
 fn eval_set_toks(e, t) { store64(e + 8, t); return 0; }
 fn eval_set_ntoks(e, n) { store64(e + 16, n); return 0; }
 fn eval_set_pos(e, p) { store64(e + 24, p); return 0; }
@@ -156,10 +209,51 @@ fn eval_set_err(e, err) { store64(e + 32, err); return 0; }
 fn eval_set_depth(e, d) { store64(e + 40, d); return 0; }
 fn eval_advance(e) { store64(e + 24, load64(e + 24) + 1); return 0; }
 
+# 1 during a pass of Evaluator_eval_exact: every value is then the address of an
+# exact number (src/real.cyr), not an f64.
+fn _eval_exact(e) { return load64(e + 88); }
+
+# The evaluator's exact reals, made when first needed, or 0 when the allocator
+# refuses them.
+fn _eval_real(e) {
+    var c = load64(e + 80);
+    if (c == 0) {
+        c = _xr_new();
+        store64(e + 80, c);
+    }
+    return c;
+}
+
+# Fail with `err` at token i, or at the end of the text past the last token,
+# about `name` (0 = none). Refused memory has neither.
+fn _eval_fail(e, err, i, name) {
+    if (err == ABACO_ERR_NOMEM) { return _eval_fail_at(e, err, 0 - 1, 0); }
+    var at = 0;
+    if (i < eval_ntoks(e)) { at = tok_at(eval_toks(e), i); }
+    else { at = strlen(load64(e + 72)); }
+    return _eval_fail_at(e, err, at, name);
+}
+fn _eval_fail_at(e, err, at, name) {
+    store64(e + 32, err);
+    store64(e + 56, at);
+    store64(e + 64, name);
+    return 0;
+}
+
+# Read the first n tokens from the start, with no error yet.
+fn _eval_rewind(e, n) {
+    eval_set_ntoks(e, n);
+    eval_set_pos(e, 0);
+    eval_set_depth(e, 0);
+    return _eval_fail_at(e, ABACO_ERR_NONE, 0 - 1, 0);
+}
+
 # Bind `name` (cstring) to an f64 bit-pattern value. Later expressions that
 # reference this identifier resolve to `val`. The name is copied: through 2.4.8
 # the map kept the caller's pointer, so reusing that buffer renamed or lost the
 # variable (2.4.9 audit).
+# Returns 0, or -1 with the variables unchanged when the allocator refuses a new
+# name's memory (2.9.0; through 2.8.0 that ended the program).
 fn Evaluator_set_variable(e, name, val) {
     # Rebinding updates the entry in place and keeps the copy made at the first
     # binding; copying on every call leaked 8+ bytes per call in a plot loop.
@@ -170,10 +264,11 @@ fn Evaluator_set_variable(e, name, val) {
     }
     var n = strlen(name);
     var own = alloc(n + 1);
+    if (own == 0) { return 0 - 1; }
     memcpy(own, name, n);
     store8(own + n, 0);
-    map_set(load64(e), own, val);
-    return 0;
+    # map_set ends the program when the map cannot grow; map_set_a says so.
+    return map_set_a(default_alloc(), load64(e), own, val);
 }
 
 # Look up a previously-bound variable. Returns 0 if unbound.
@@ -914,7 +1009,7 @@ fn parse_number(input, start, len): (f64, i64) {
 }
 
 # Tokenize input string into token array.
-# tok_alloc() reserves exactly ABACO_MAX_TOKENS * 16 bytes, so writing token
+# tok_alloc() reserves exactly ABACO_MAX_TOKENS tokens, so writing token
 # ABACO_MAX_TOKENS would run off the end of the allocation and corrupt whatever
 # the bump allocator handed out next (pre-2.4.1 that was the per-number scratch
 # cells, which silently changed results from ~343 terms on).
@@ -932,10 +1027,13 @@ fn parse_number(input, start, len): (f64, i64) {
 # cited this exact site in the proposal that asked for them.
 fn tokenize(input, toks): (i64, i64) {
     var n, ok = _tokenize_a(0, input, toks);
-    return (n, ok);
+    if (ok != 1) { return (0, 0); }
+    return (n, 1);
 }
 
-# tokenize with its scratch drawn from arena `a` (0 = alloc).
+# tokenize with its scratch drawn from arena `a` (0 = alloc). Returns
+# (token_count, 1), (the byte it stopped at, 0) for a text it refuses, or
+# (0, -1) when the allocator refused memory.
 fn _tokenize_a(a, input, toks): (i64, i64) {
     var len = strlen(input);
     var i = 0;
@@ -949,36 +1047,36 @@ fn _tokenize_a(a, input, toks): (i64, i64) {
         # ABACO_MAX_TOKENS tokens plus a trailing space would be a false
         # ABACO_ERR_PARSE.
         if (is_space(c) == 1) { i = i + 1; }
-        elif (nt >= ABACO_MAX_TOKENS) { return (0, 0); }
-        elif (c == 43) { tok_set(toks, nt, TOK_PLUS, 0); nt = nt + 1; i = i + 1; }
-        elif (c == 45) { tok_set(toks, nt, TOK_MINUS, 0); nt = nt + 1; i = i + 1; }
+        elif (nt >= ABACO_MAX_TOKENS) { return (i, 0); }
+        elif (c == 43) { tok_set_at(toks, nt, TOK_PLUS, 0, i); nt = nt + 1; i = i + 1; }
+        elif (c == 45) { tok_set_at(toks, nt, TOK_MINUS, 0, i); nt = nt + 1; i = i + 1; }
         elif (c == 42) {
             # * or **
             var is_pow = 0;
             if (i + 1 < len) { if (load8(input + i + 1) == 42) { is_pow = 1; } }
             if (is_pow == 1) {
-                tok_set(toks, nt, TOK_POWER, 0); nt = nt + 1; i = i + 2;
+                tok_set_at(toks, nt, TOK_POWER, 0, i); nt = nt + 1; i = i + 2;
             } else {
-                tok_set(toks, nt, TOK_STAR, 0); nt = nt + 1; i = i + 1;
+                tok_set_at(toks, nt, TOK_STAR, 0, i); nt = nt + 1; i = i + 1;
             }
         }
-        elif (c == 47) { tok_set(toks, nt, TOK_SLASH, 0); nt = nt + 1; i = i + 1; }
-        elif (c == 37) { tok_set(toks, nt, TOK_PERCENT, 0); nt = nt + 1; i = i + 1; }
-        elif (c == 94) { tok_set(toks, nt, TOK_POWER, 0); nt = nt + 1; i = i + 1; }
-        elif (c == 40) { tok_set(toks, nt, TOK_LPAREN, 0); nt = nt + 1; i = i + 1; }
-        elif (c == 41) { tok_set(toks, nt, TOK_RPAREN, 0); nt = nt + 1; i = i + 1; }
-        elif (c == 44) { tok_set(toks, nt, TOK_COMMA, 0); nt = nt + 1; i = i + 1; }
-        elif (c == 33) { tok_set(toks, nt, TOK_BANG, 0); nt = nt + 1; i = i + 1; }
+        elif (c == 47) { tok_set_at(toks, nt, TOK_SLASH, 0, i); nt = nt + 1; i = i + 1; }
+        elif (c == 37) { tok_set_at(toks, nt, TOK_PERCENT, 0, i); nt = nt + 1; i = i + 1; }
+        elif (c == 94) { tok_set_at(toks, nt, TOK_POWER, 0, i); nt = nt + 1; i = i + 1; }
+        elif (c == 40) { tok_set_at(toks, nt, TOK_LPAREN, 0, i); nt = nt + 1; i = i + 1; }
+        elif (c == 41) { tok_set_at(toks, nt, TOK_RPAREN, 0, i); nt = nt + 1; i = i + 1; }
+        elif (c == 44) { tok_set_at(toks, nt, TOK_COMMA, 0, i); nt = nt + 1; i = i + 1; }
+        elif (c == 33) { tok_set_at(toks, nt, TOK_BANG, 0, i); nt = nt + 1; i = i + 1; }
         elif (is_digit(c) == 1) {
             var num, nend = parse_number(input, i, len);
-            tok_set(toks, nt, TOK_NUMBER, num);
+            tok_set_at(toks, nt, TOK_NUMBER, num, i);
             nt = nt + 1;
             i = nend;
         }
         elif (c == 46) {
             var dnum, dend = parse_number(input, i, len);
-            if (dend == i) { return (0, 0); }
-            tok_set(toks, nt, TOK_NUMBER, dnum);
+            if (dend == i) { return (i, 0); }
+            tok_set_at(toks, nt, TOK_NUMBER, dnum, i);
             nt = nt + 1;
             i = dend;
         }
@@ -994,20 +1092,20 @@ fn _tokenize_a(a, input, toks): (i64, i64) {
             # No builtin name is longer than 9 bytes; a longer identifier is a
             # variable at most, and past ABACO_MAX_IDENT it is refused so no
             # single request outgrows an arena chunk.
-            if (ident_len > ABACO_MAX_IDENT) { return (0, 0); }
+            if (ident_len > ABACO_MAX_IDENT) { return (start, 0); }
             var ident = _eval_alloc(a, ident_len + 1);
+            if (ident == 0) { return (0, 0 - 1); }
             memcpy(ident, input + start, ident_len);
             store8(ident + ident_len, 0);
-            tok_set(toks, nt, TOK_IDENT, ident);
+            tok_set_at(toks, nt, TOK_IDENT, ident, start);
             nt = nt + 1;
         }
-        else { return (0, 0); }
+        else { return (i, 0); }
     }
 
     # Insert implicit multiplication
     var mt, mok = _implicit_mul_a(a, toks, nt);
-    if (mok == 0) { return (0, 0); }
-    return (mt, 1);
+    return (mt, mok);
 }
 
 # Check if implicit * needed after token i
@@ -1032,9 +1130,12 @@ fn needs_star(toks, nt, i) {
 # Insert implicit * tokens in-place (shifts tokens right)
 fn implicit_mul(toks, nt): (i64, i64) {
     var n, ok = _implicit_mul_a(0, toks, nt);
-    return (n, ok);
+    if (ok != 1) { return (0, 0); }
+    return (n, 1);
 }
 
+# As _tokenize_a: (count, 1), (the byte of the token there is no room for, 0) or
+# (0, -1).
 fn _implicit_mul_a(a, toks, nt): (i64, i64) {
     # Check if any insertion needed
     var need = 0;
@@ -1050,23 +1151,24 @@ fn _implicit_mul_a(a, toks, nt): (i64, i64) {
     # the caller's. Overflowing here would both write past newtoks and make the
     # memcpy below copy an oversized run back over `toks`.
     var newtoks = _tok_alloc_a(a);
+    if (newtoks == 0) { return (0, 0 - 1); }
     var ni = 0;
     i = 0;
     while (i < nt) {
-        if (ni >= ABACO_MAX_TOKENS) { return (0, 0); }
-        tok_set(newtoks, ni, tok_type(toks, i), tok_val(toks, i));
+        if (ni >= ABACO_MAX_TOKENS) { return (tok_at(toks, i), 0); }
+        tok_set_at(newtoks, ni, tok_type(toks, i), tok_val(toks, i), tok_at(toks, i));
         ni = ni + 1;
         if (i + 1 < nt) {
             if (needs_star(toks, nt, i) == 1) {
-                if (ni >= ABACO_MAX_TOKENS) { return (0, 0); }
-                tok_set(newtoks, ni, TOK_STAR, 0);
+                if (ni >= ABACO_MAX_TOKENS) { return (tok_at(toks, i + 1), 0); }
+                tok_set_at(newtoks, ni, TOK_STAR, 0, tok_at(toks, i + 1));
                 ni = ni + 1;
             }
         }
         i = i + 1;
     }
     # Copy back
-    memcpy(toks, newtoks, ni * 16);
+    memcpy(toks, newtoks, ni * ABACO_TOK_SIZE);
     return (ni, 1);
 }
 
@@ -1102,24 +1204,25 @@ var CONST_TAU = F64_TAU;
 # Forward declarations handled by Cyrius's forward-call support
 
 fn parse_expr(e) {
-    if (eval_depth(e) >= ABACO_MAX_DEPTH) { eval_set_err(e, ABACO_ERR_PARSE); return f64_from(0); }
+    if (eval_depth(e) >= ABACO_MAX_DEPTH) {
+        _eval_fail(e, ABACO_ERR_PARSE, eval_pos(e), 0);
+        return f64_from(0);
+    }
     var left = parse_term(e);
     if (eval_err(e) != ABACO_ERR_NONE) { return left; }
     while (eval_pos(e) < eval_ntoks(e)) {
-        var t = tok_type(eval_toks(e), eval_pos(e));
-        if (t == TOK_PLUS) {
-            eval_advance(e);
-            var right = parse_term(e);
+        var at = eval_pos(e);
+        var t = tok_type(eval_toks(e), at);
+        if (t != TOK_PLUS && t != TOK_MINUS) { return left; }
+        eval_advance(e);
+        var right = parse_term(e);
+        if (eval_err(e) != ABACO_ERR_NONE) { return left; }
+        if (_eval_exact(e) == 1) {
+            left = _ex_binary(e, t, left, right, at);
             if (eval_err(e) != ABACO_ERR_NONE) { return left; }
-            left = f64_add(left, right);
         }
-        elif (t == TOK_MINUS) {
-            eval_advance(e);
-            var right = parse_term(e);
-            if (eval_err(e) != ABACO_ERR_NONE) { return left; }
-            left = f64_sub(left, right);
-        }
-        else { return left; }
+        elif (t == TOK_PLUS) { left = f64_add(left, right); }
+        else { left = f64_sub(left, right); }
     }
     return left;
 }
@@ -1128,26 +1231,35 @@ fn parse_term(e) {
     var left = parse_power(e);
     if (eval_err(e) != ABACO_ERR_NONE) { return left; }
     while (eval_pos(e) < eval_ntoks(e)) {
-        var t = tok_type(eval_toks(e), eval_pos(e));
+        var at = eval_pos(e);
+        var t = tok_type(eval_toks(e), at);
         if (t == TOK_STAR) {
             eval_advance(e);
             var right = parse_power(e);
             if (eval_err(e) != ABACO_ERR_NONE) { return left; }
-            left = f64_mul(left, right);
+            if (_eval_exact(e) == 1) {
+                left = _ex_binary(e, t, left, right, at);
+                if (eval_err(e) != ABACO_ERR_NONE) { return left; }
+            }
+            else { left = f64_mul(left, right); }
         }
         elif (t == TOK_SLASH) {
             eval_advance(e);
             var right = parse_power(e);
             if (eval_err(e) != ABACO_ERR_NONE) { return left; }
-            if (f64_eq(right, f64_from(0)) == 1) {
-                eval_set_err(e, ABACO_ERR_DIV_ZERO);
+            if (_eval_exact(e) == 1) {
+                left = _ex_binary(e, t, left, right, at);
+                if (eval_err(e) != ABACO_ERR_NONE) { return left; }
+            }
+            elif (f64_eq(right, f64_from(0)) == 1) {
+                _eval_fail(e, ABACO_ERR_DIV_ZERO, at, 0);
                 return left;
             }
-            left = f64_div(left, right);
+            else { left = f64_div(left, right); }
         }
         elif (t == TOK_PERCENT) {
             # Postfix percent or binary modulo
-            var nxt = eval_pos(e) + 1;
+            var nxt = at + 1;
             var is_postfix = 0;
             if (nxt >= eval_ntoks(e)) { is_postfix = 1; }
             else {
@@ -1163,16 +1275,24 @@ fn parse_term(e) {
             }
             eval_advance(e);
             if (is_postfix == 1) {
-                left = f64_div(left, f64_from(100));
+                if (_eval_exact(e) == 1) {
+                    left = _ex_percent(e, left, at);
+                    if (eval_err(e) != ABACO_ERR_NONE) { return left; }
+                }
+                else { left = f64_div(left, f64_from(100)); }
             } else {
                 var right = parse_power(e);
                 if (eval_err(e) != ABACO_ERR_NONE) { return left; }
-                if (f64_eq(right, f64_from(0)) == 1) {
-                    eval_set_err(e, ABACO_ERR_DIV_ZERO);
+                if (_eval_exact(e) == 1) {
+                    left = _ex_binary(e, t, left, right, at);
+                    if (eval_err(e) != ABACO_ERR_NONE) { return left; }
+                }
+                elif (f64_eq(right, f64_from(0)) == 1) {
+                    _eval_fail(e, ABACO_ERR_DIV_ZERO, at, 0);
                     return left;
                 }
                 # Modulo, floored and exact (see _eval_mod).
-                left = _eval_mod(left, right);
+                else { left = _eval_mod(left, right); }
             }
         }
         else { return left; }
@@ -1688,26 +1808,6 @@ fn _int_arg(x) {
     return Ok(n);
 }
 
-# log10(x). ln(x) / ln(10) carries three roundings, so through 2.4.8 it missed
-# exactly where calculator users look: log(1000) was 2.9999999999999996 (and
-# typed FLOAT, not the INTEGER 3), log(1e-3) -2.9999999999999996, 18 of the 43
-# powers 1e-20..1e22 wrong (2.4.9 audit). When x is exactly the double the
-# literal 1ek reads as — _pow_int_dd(10, k) is correctly rounded — the answer is
-# k. Elsewhere the quotient stays, within ~2 ulp.
-fn _eval_log10(x) {
-    var y = f64_div(f64_ln(x), f64_ln(f64_from(10)));
-    if (f64_gt(x, f64_from(0)) == 1 && f64_eq(f64_sub(x, x), f64_from(0)) == 1) {
-        var r = f64_round_half_away(y);
-        var kt, k = abaco_f64_to_i64(r);
-        if (is_ok(kt) == 1 && k >= (0 - 323) && k <= 308) {
-            var pk = f64_from(1);
-            if (k != 0) { pk = _pow_int_dd(f64_from(10), k); }
-            if (pk == x) { return r; }
-        }
-    }
-    return y;
-}
-
 # a mod b, floored (the result takes b's sign, as a - floor(a/b)*b would),
 # computed EXACTLY by binary long division: each step subtracts the largest
 # |b| * 2^k <= r, and that subtraction is exact (Sterbenz). Through 2.4.8 this
@@ -1894,9 +1994,9 @@ fn eval_pow(base, exp) {
         return result;
     }
 
-    # Non-integer exponent: exp2(exp * log2(|base|)) — but four families of
-    # operand have to be answered before that line ever runs. The non-finite
-    # patterns are declared at the top of this function.
+    # Non-integer exponent: ganita's pow — but four families of operand have to
+    # be answered before that line ever runs. The non-finite patterns are
+    # declared at the top of this function.
 
     # ---- Non-finite operands: C99 F.10.4.4 / IEEE 754-2019 §9.2 ----
     #
@@ -2005,7 +2105,10 @@ fn eval_pow(base, exp) {
     # is intercepted by the block directly above rather than falling in here
     # (closed at 2.4.4; it answered NaN through 2.4.3).
     if (f64_lt(base, zero) == 1) { return qnan; }
-    return f64_exp2(f64_mul(exp, f64_log2(f64_abs(base))));
+    # A finite positive base and a finite exponent that is no integer: correctly
+    # rounded. Through 2.8.0 this was exp2(exp * log2(base)), whose rounded
+    # product cost up to 302 ulp (ADR 0002, 2.9.0 update).
+    return ganita_f64_pow_cr(base, exp);
 }
 
 fn parse_power(e) {
@@ -2014,12 +2117,20 @@ fn parse_power(e) {
     # Postfix factorial
     while (eval_at(e, TOK_BANG) == 1) {
         eval_advance(e);
+        if (_eval_exact(e) == 1) {
+            base = _ex_bang(e, base, eval_pos(e) - 1);
+            if (eval_err(e) != ABACO_ERR_NONE) { return base; }
+            continue;
+        }
         # Checked, like every integer-domain argument in call_function: a bare
         # f64_to gives 0 for NaN on Cyrius 6.6.8+, so (sqrt(0-1))! answered 1.
         var nt, n = _int_arg(base);
-        if (is_ok(nt) == 0 || n < 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
+        if (is_ok(nt) == 0 || n < 0) {
+            _eval_fail(e, ABACO_ERR_MATH, eval_pos(e) - 1, 0);
+            return f64_from(0);
+        }
         if (n > 170) {
-            eval_set_err(e, ABACO_ERR_MATH);
+            _eval_fail(e, ABACO_ERR_MATH, eval_pos(e) - 1, 0);
             return base;
         }
         base = _eval_factorial(n);
@@ -2028,14 +2139,16 @@ fn parse_power(e) {
     # needs depth accounting for the same reason parse_unary does.
     if (eval_at(e, TOK_POWER) == 1) {
         if (eval_depth(e) >= ABACO_MAX_DEPTH) {
-            eval_set_err(e, ABACO_ERR_PARSE);
+            _eval_fail(e, ABACO_ERR_PARSE, eval_pos(e), 0);
             return f64_from(0);
         }
+        var at = eval_pos(e);
         eval_advance(e);
         eval_set_depth(e, eval_depth(e) + 1);
         var exp = parse_power(e);
         eval_set_depth(e, eval_depth(e) - 1);
         if (eval_err(e) != ABACO_ERR_NONE) { return base; }
+        if (_eval_exact(e) == 1) { return _ex_binary(e, TOK_POWER, base, exp, at); }
         return eval_pow(base, exp);
     }
     return base;
@@ -2050,15 +2163,16 @@ fn parse_unary(e) {
         var t = tok_type(eval_toks(e), eval_pos(e));
         if (t == TOK_MINUS || t == TOK_PLUS) {
             if (eval_depth(e) >= ABACO_MAX_DEPTH) {
-                eval_set_err(e, ABACO_ERR_PARSE);
+                _eval_fail(e, ABACO_ERR_PARSE, eval_pos(e), 0);
                 return f64_from(0);
             }
             eval_advance(e);
             eval_set_depth(e, eval_depth(e) + 1);
             var inner = parse_unary(e);
             eval_set_depth(e, eval_depth(e) - 1);
-            if (t == TOK_MINUS) { return f64_neg(inner); }
-            return inner;
+            if (t == TOK_PLUS) { return inner; }
+            if (_eval_exact(e) == 1) { return _ex_neg(inner); }
+            return f64_neg(inner);
         }
     }
     return parse_primary(e);
@@ -2070,7 +2184,7 @@ fn parse_unary(e) {
 
 fn parse_primary(e) {
     if (eval_pos(e) >= eval_ntoks(e)) {
-        eval_set_err(e, ABACO_ERR_INVALID);
+        _eval_fail(e, ABACO_ERR_INVALID, eval_pos(e), 0);
         return f64_from(0);
     }
     var toks = eval_toks(e);
@@ -2079,6 +2193,7 @@ fn parse_primary(e) {
 
     if (t == TOK_NUMBER) {
         eval_advance(e);
+        if (_eval_exact(e) == 1) { return _ex_literal(e, pos); }
         return tok_val(toks, pos);
     }
     if (t == TOK_LPAREN) {
@@ -2092,7 +2207,7 @@ fn parse_primary(e) {
         # "(x+1)*2" reported a syntax error for an unset x (2.4.9 audit).
         if (eval_err(e) != ABACO_ERR_NONE) { return val; }
         if (eval_not_at(e, TOK_RPAREN) == 1) {
-            eval_set_err(e, ABACO_ERR_PARSE);
+            _eval_fail(e, ABACO_ERR_PARSE, eval_pos(e), 0);
             return val;
         }
         eval_advance(e);
@@ -2110,6 +2225,10 @@ fn parse_primary(e) {
             # Without this cap an adversarial `mean(0,0,0,...)` with 10^5
             # commas would overflow the 32-slot buffer.
             var args = _eval_alloc(eval_arena(e), 32 * 8);
+            if (args == 0) {
+                _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0);
+                return f64_from(0);
+            }
             var nargs = 0;
             # Past the cap the arguments are still parsed, and dropped, so a
             # call that parses is a wrong argument count, ABACO_ERR_ARITY, and
@@ -2142,7 +2261,7 @@ fn parse_primary(e) {
                 }
             }
             if (eval_not_at(e, TOK_RPAREN) == 1) {
-                eval_set_err(e, ABACO_ERR_PARSE);
+                _eval_fail(e, ABACO_ERR_PARSE, eval_pos(e), 0);
                 return f64_from(0);
             }
             eval_advance(e);
@@ -2151,14 +2270,19 @@ fn parse_primary(e) {
                 # reports it below the cap; through 2.7.0 past the cap it was
                 # ARITY (2.8.0 P(-1) review).
                 if (_fn_id(name) == EVF_NONE) {
-                    eval_set_err(e, ABACO_ERR_UNKNOWN_FN);
+                    _eval_fail(e, ABACO_ERR_UNKNOWN_FN, pos, name);
                 } else {
-                    eval_set_err(e, ABACO_ERR_ARITY);
+                    _eval_fail(e, ABACO_ERR_ARITY, pos, name);
                 }
                 return f64_from(0);
             }
-            return call_function(e, name, args, nargs);
+            if (_eval_exact(e) == 1) { return _ex_call(e, name, args, nargs, pos); }
+            var value = call_function(e, name, args, nargs);
+            # call_function sets the code alone: the place is this call's.
+            if (eval_err(e) != ABACO_ERR_NONE) { _eval_fail(e, eval_err(e), pos, name); }
+            return value;
         }
+        if (_eval_exact(e) == 1) { return _ex_name(e, name, pos); }
         # Constants
         if (streq(name, "pi") == 1) { return CONST_PI; }
         if (streq(name, "PI") == 1) { return CONST_PI; }
@@ -2170,10 +2294,10 @@ fn parse_primary(e) {
         if (map_has(eval_vars(e), name) == 1) {
             return map_get(eval_vars(e), name);
         }
-        eval_set_err(e, ABACO_ERR_UNKNOWN_VAR);
+        _eval_fail(e, ABACO_ERR_UNKNOWN_VAR, pos, name);
         return f64_from(0);
     }
-    eval_set_err(e, ABACO_ERR_PARSE);
+    _eval_fail(e, ABACO_ERR_PARSE, pos, 0);
     return f64_from(0);
 }
 
@@ -2341,17 +2465,30 @@ fn _fn_arity(fid) {
     return 1;
 }
 
-fn call_function(e, name, args, nargs) {
+# The builtin `name` when it takes `nargs` arguments, else EVF_NONE with the
+# error set.
+fn _fn_checked(e, name, nargs) {
     var fid = _fn_id(name);
     if (fid == EVF_NONE) {
         eval_set_err(e, ABACO_ERR_UNKNOWN_FN);
-        return f64_from(0);
+        return EVF_NONE;
     }
     var arity = _fn_arity(fid);
     if ((arity < 0 && nargs < 1) || (arity > 0 && nargs != arity)) {
         eval_set_err(e, ABACO_ERR_ARITY);
-        return f64_from(0);
+        return EVF_NONE;
     }
+    return fid;
+}
+
+# Every function is correctly rounded and has the same bits on every target
+# since 2.9.0: ganita's _cr tier, and what it lacks by src/real.cyr. Through
+# 2.8.0 these were the plain functions, up to 2 ulp off, and on x86_64 five of
+# the primitives under them are x87 instructions where aarch64 has software, so
+# eleven of them differed between the two.
+fn call_function(e, name, args, nargs) {
+    var fid = _fn_checked(e, name, nargs);
+    if (fid == EVF_NONE) { return f64_from(0); }
     var a = load64(args);
     var b = load64(args + 8);
 
@@ -2401,29 +2538,28 @@ fn call_function(e, name, args, nargs) {
     # 1-arg functions
     if (nargs == 1) {
         if (fid == EVF_SQRT) { return f64_sqrt(a); }
-        if (fid == EVF_SIN) { return f64_sin(a); }
-        if (fid == EVF_COS) { return f64_cos(a); }
-        if (fid == EVF_TAN) { return f64_tan(a); }
-        if (fid == EVF_LOG) { return _eval_log10(a); }
-        if (fid == EVF_LOG10) { return _eval_log10(a); }
-        if (fid == EVF_LN) { return f64_ln(a); }
-        if (fid == EVF_LOG2) { return f64_log2(a); }
+        if (fid == EVF_SIN) { return ganita_f64_sin_cr(a); }
+        if (fid == EVF_COS) { return ganita_f64_cos_cr(a); }
+        if (fid == EVF_TAN) { return ganita_f64_tan_cr(a); }
+        if (fid == EVF_LOG) { return ganita_f64_log10_cr(a); }
+        if (fid == EVF_LOG10) { return ganita_f64_log10_cr(a); }
+        if (fid == EVF_LN) { return ganita_f64_ln_cr(a); }
+        if (fid == EVF_LOG2) { return ganita_f64_log2_cr(a); }
         if (fid == EVF_ABS) { return f64_abs(a); }
         if (fid == EVF_CEIL) { return f64_ceil(a); }
         if (fid == EVF_FLOOR) { return f64_floor(a); }
         if (fid == EVF_ROUND) { return f64_round_half_away(a); }
-        if (fid == EVF_EXP) { return f64_exp(a); }
-        # Inverse trig — stdlib math.cyr (Cyrius 4.8.5+).
-        if (fid == EVF_ASIN) { return f64_asin(a); }
-        if (fid == EVF_ACOS) { return f64_acos(a); }
-        if (fid == EVF_ATAN) { return f64_atan(a); }
-        # Hyperbolic + inverse hyperbolic — stdlib math.cyr.
-        if (fid == EVF_SINH) { return f64_sinh(a); }
-        if (fid == EVF_COSH) { return f64_cosh(a); }
-        if (fid == EVF_TANH) { return f64_tanh(a); }
-        if (fid == EVF_ASINH) { return f64_asinh(a); }
-        if (fid == EVF_ACOSH) { return f64_acosh(a); }
-        if (fid == EVF_ATANH) { return f64_atanh(a); }
+        if (fid == EVF_EXP) { return ganita_f64_exp_cr(a); }
+        if (fid == EVF_ASIN) { return ganita_f64_asin_cr(a); }
+        if (fid == EVF_ACOS) { return ganita_f64_acos_cr(a); }
+        if (fid == EVF_ATAN) { return ganita_f64_atan_cr(a); }
+        if (fid == EVF_TANH) { return ganita_f64_tanh_cr(a); }
+        # ganita has no correctly rounded one of these yet (Upstream asks).
+        if (fid == EVF_SINH) { return _eval_hyper(e, fid, a, f64_sinh(a)); }
+        if (fid == EVF_COSH) { return _eval_hyper(e, fid, a, f64_cosh(a)); }
+        if (fid == EVF_ASINH) { return _eval_hyper(e, fid, a, f64_asinh(a)); }
+        if (fid == EVF_ACOSH) { return _eval_hyper(e, fid, a, f64_acosh(a)); }
+        if (fid == EVF_ATANH) { return _eval_hyper(e, fid, a, f64_atanh(a)); }
         if (fid == EVF_TRUNC) { return f64_trunc(a); }
         if (fid == EVF_FRACT) { return f64_fract(a); }
         # NaN stays NaN; the stdlib's f64_sign answered 0 for it (2.4.9 audit).
@@ -2431,86 +2567,15 @@ fn call_function(e, name, args, nargs) {
             if (f64_eq(a, a) == 0) { return a; }
             return f64_sign(a);
         }
-        if (fid == EVF_DEG) {
-            # radians to degrees: a * 180/pi
-            return f64_mul(a, f64_div(f64_from(180), CONST_PI));
-        }
-        if (fid == EVF_RAD) {
-            # degrees to radians: a * pi/180
-            return f64_mul(a, f64_div(CONST_PI, f64_from(180)));
-        }
-        # Integer-domain functions. Every argument goes through _int_arg
-        # (abaco_f64_to_i64 plus an integrality check — a fraction is out of the
-        # domain, not something to truncate; 2.4.9). Through 2.4.6 these tested a bare f64_to result for
-        # `n < 0`, which caught NaN, +/-Inf and |a| >= 2^63 only because x86
-        # answered i64_MIN for all of them before Cyrius 6.6.8. Under 6.6.8's
-        # saturation NaN arrived as 0 (factorial(NaN) = 1, nextprime(NaN) = 2)
-        # and 1e300 as i64_MAX, which next_prime overflowed into a search that
-        # never returned. A refused argument gets exactly what that i64_MIN did.
+        # radians to degrees, a * (180/pi), and degrees to radians, a * (pi/180)
+        if (fid == EVF_DEG) { return _eval_angle(e, fid, a, _DEG_HI, _DEG_LO); }
+        if (fid == EVF_RAD) { return _eval_angle(e, fid, a, _RAD_HI, _RAD_LO); }
         if (fid == EVF_FACTORIAL) {
             var nt, n = _int_arg(a);
-            if (is_ok(nt) == 0 || n < 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            if (n > 170) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
+            if (is_ok(nt) == 0 || n < 0 || n > 170) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
             return _eval_factorial(n);
         }
-        if (fid == EVF_ISPRIME) {
-            var nt, n = _int_arg(a);
-            if (is_ok(nt) == 0 || n < 0) { return f64_from(0); }
-            return f64_from(is_prime(n));
-        }
-        if (fid == EVF_NEXTPRIME) {
-            var nt, n = _int_arg(a);
-            if (is_ok(nt) == 0 || n < 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            # 0 means i64 has no larger prime (n >= 2^63 - 25).
-            var np = next_prime(n);
-            if (np == 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            return f64_from(np);
-        }
-        if (fid == EVF_PREVPRIME) {
-            var nt, n = _int_arg(a);
-            if (is_ok(nt) == 0 || n < 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            var rt, rv = prev_prime(n);
-            if (is_ok(rt) == 1) { return f64_from(rv); }
-            eval_set_err(e, ABACO_ERR_MATH);
-            return f64_from(0);
-        }
-        if (fid == EVF_TOTIENT) {
-            var nt, n = _int_arg(a);
-            if (is_ok(nt) == 0 || n < 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            # Any n in i64: totient() factors by Pollard-Brent rho past trial
-            # division to 8191, a few ms at worst. Through 2.5.1 it trial-
-            # divided to sqrt(n), and this arm capped n at 10^12 (~10^6 steps;
-            # CHANGELOG 2.5.2). The result is exact; f64_from rounds it.
-            return f64_from(totient(n));
-        }
-        # 2.6.0: mu, tau, sigma and lambda take n >= 1; sigma refuses a sum
-        # past i64. Each factors n once (trial division, then Pollard-Brent).
-        if (fid == EVF_MOBIUS || fid == EVF_NUMDIV || fid == EVF_SIGMA || fid == EVF_CARMICHAEL) {
-            var mt, mn = _int_arg(a);
-            if (is_ok(mt) == 0 || mn < 1) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            if (fid == EVF_MOBIUS) { return f64_from(mobius(mn)); }
-            if (fid == EVF_NUMDIV) { return f64_from(num_divisors(mn)); }
-            if (fid == EVF_CARMICHAEL) { return f64_from(carmichael(mn)); }
-            var sgt, sgv = sum_divisors(mn);
-            if (is_ok(sgt) == 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            return f64_from(sgv);
-        }
-        if (fid == EVF_ISQRT) {
-            var qt, qn = _int_arg(a);
-            if (is_ok(qt) == 0 || qn < 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            return f64_from(_isqrt(qn));
-        }
-        var is_fib = 0;
-        if (fid == EVF_FIBONACCI) { is_fib = 1; }
-        if (fid == EVF_FIB) { is_fib = 1; }
-        if (is_fib == 1) {
-            var nt, n = _int_arg(a);
-            if (is_ok(nt) == 0 || n < 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            if (n > 92) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            return f64_from(fibonacci(n));
-        }
-        eval_set_err(e, ABACO_ERR_UNKNOWN_FN);
-        return f64_from(0);
+        return _eval_int_fn(e, fid, args, nargs);
     }
 
     # 2-arg functions
@@ -2528,125 +2593,199 @@ fn call_function(e, name, args, nargs) {
         if (fid == EVF_MIN) { return f64_min(a, b); }
         if (fid == EVF_MAX) { return f64_max(a, b); }
         if (fid == EVF_POW) { return eval_pow(a, b); }
-        if (fid == EVF_ATAN2) {
-            # Quadrant-correct two-arg arctangent (stdlib math.cyr, 4.8.5+).
-            # Closes the pre-4.8.5 Q2/Q3 bug where we returned atan(y/x)
-            # without quadrant fix.
-            return f64_atan2(a, b);
-        }
-        # gcd / lcm / binomial had no domain check at all through 2.4.6: NaN,
-        # +/-Inf and |x| >= 2^63 went straight into i64 arithmetic, answering
-        # garbage that moved with the toolchain (gcd(1e300, 6) is -2 on x86
-        # through Cyrius 6.6.7 and 1 from 6.6.8, with no error either way) and,
-        # from 6.6.8, SIGFPE: lcm(-1e300, 1e300) saturates to i64_MIN and
-        # i64_MAX, whose stdlib gcd is -1, and i64_MIN / -1 traps. Now
-        # ABACO_ERR_MATH, through the same checked conversion as above.
-        #
-        # gcd and lcm convert MAGNITUDES (gcd always did), so their domain is
-        # |x| < 2^63. The stdlib pair negates negative operands, and 0 - i64_MIN
-        # is i64_MIN again, so -(2^63) itself broke lcm on EVERY toolchain:
-        # stdlib gcd(i64_MIN, 5) is -1, and lcm(0-9223372036854775808, 5)
-        # divided i64_MIN by it and trapped. (gcd of that pair answered -1 on
-        # x86 through 6.6.7.) Every other lcm result is unchanged — the stdlib
-        # returns |lcm| whatever the operand signs.
-        # 2.6.0: modinv(a, m) for m >= 1 and gcd(a, m) = 1; jacobi(a, n) for
-        # odd n >= 1. Integers only, as gcd.
-        if (fid == EVF_MODINV || fid == EVF_JACOBI) {
-            var xt, xa = _int_arg(a);
-            var yt, yb = _int_arg(b);
-            if (is_ok(xt) == 0 || is_ok(yt) == 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            var zt = 0;
-            var zv = 0;
-            if (fid == EVF_MODINV) {
-                zt, zv = mod_inverse(xa, yb);
-            } else {
-                zt, zv = jacobi(xa, yb);
-            }
-            if (is_ok(zt) == 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-            return f64_from(zv);
-        }
-        if (fid == EVF_GCD) {
-            var gat, ga = _int_arg(f64_abs(a));
-            var gbt, gb = _int_arg(f64_abs(b));
-            if (is_ok(gat) == 0 || is_ok(gbt) == 0) {
-                eval_set_err(e, ABACO_ERR_MATH);
-                return f64_from(0);
-            }
-            return f64_from(gcd_int(ga, gb));
-        }
-        if (fid == EVF_LCM) {
-            var lat, la = _int_arg(f64_abs(a));
-            var lbt, lb = _int_arg(f64_abs(b));
-            if (is_ok(lat) == 0 || is_ok(lbt) == 0) {
-                eval_set_err(e, ABACO_ERR_MATH);
-                return f64_from(0);
-            }
-            # The stdlib lcm is (a / gcd) * b with no overflow check, so a result
-            # past i64 wrapped silently: lcm(2^62, 3) answered 2^62 through
-            # 2.4.7. For positive a and b the product fits exactly when
-            # a / g <= i64_MAX / b in integer division, so test that first.
-            if (la != 0 && lb != 0) {
-                if (la / gcd_int(la, lb) > ABACO_I64_MAX / lb) {
-                    eval_set_err(e, ABACO_ERR_MATH);
-                    return f64_from(0);
-                }
-            }
-            return f64_from(lcm(la, lb));
-        }
-        var is_binom = 0;
-        if (fid == EVF_BINOMIAL) { is_binom = 1; }
-        if (fid == EVF_CHOOSE) { is_binom = 1; }
-        if (is_binom == 1) {
-            var bnt, bn = _int_arg(a);
-            var bkt, bk = _int_arg(b);
-            if (is_ok(bnt) == 0 || is_ok(bkt) == 0) {
-                eval_set_err(e, ABACO_ERR_MATH);
-                return f64_from(0);
-            }
-            # abaco_binomial (src/ntheory.cyr), not ganita's binomial: ganita
-            # answered -1 for a negative argument or a result it could not hold
-            # (passed through as the answer until 2.4.8), and multiplies before
-            # it divides, so it refused results above i64_MAX / k that fit —
-            # C(62, 31) was ABACO_ERR_MATH at 2.4.8. Exact iff the result fits.
-            var bt, bv = abaco_binomial(bn, bk);
-            if (is_ok(bt) == 0) {
-                eval_set_err(e, ABACO_ERR_MATH);
-                return f64_from(0);
-            }
-            return f64_from(bv);
-        }
-        eval_set_err(e, ABACO_ERR_UNKNOWN_FN);
-        return f64_from(0);
+        if (fid == EVF_ATAN2) { return ganita_f64_atan2_cr(a, b); }
     }
+    return _eval_int_fn(e, fid, args, nargs);
+}
 
-    # 3-arg functions (2.6.0)
-    if (nargs == 3) {
-        # modpow(b, e, m) = b^e mod m for integers, m >= 1. A negative e is a
-        # power of b's inverse, refused when b has none mod m. 0 - e of
-        # e = -2^63 wraps back to -2^63, which mod_pow reads as the u64 2^63:
-        # still the right exponent.
-        if (fid == EVF_MODPOW) {
-            var pbt, pb = _int_arg(a);
-            var pet, pe = _int_arg(b);
-            var pmt, pm = _int_arg(load64(args + 16));
-            if (is_ok(pbt) == 0 || is_ok(pet) == 0 || is_ok(pmt) == 0 || pm < 1) {
-                eval_set_err(e, ABACO_ERR_MATH);
-                return f64_from(0);
-            }
-            var pbase = _mod_floor(pb, pm);
-            if (pe < 0) {
-                var pit, piv = mod_inverse(pbase, pm);
-                if (is_ok(pit) == 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
-                return f64_from(mod_pow(piv, 0 - pe, pm));
-            }
-            return f64_from(mod_pow(pbase, pe, pm));
+# An integer function on f64 arguments. Every argument goes through _int_arg
+# (abaco_f64_to_i64 plus an integrality check — a fraction is out of the domain,
+# not something to truncate; 2.4.9). Through 2.4.6 these tested a bare f64_to
+# result for `n < 0`, which caught NaN, +/-Inf and |a| >= 2^63 only because x86
+# answered i64_MIN for all of them before Cyrius 6.6.8. Under 6.6.8's saturation
+# NaN arrived as 0 (factorial(NaN) = 1, nextprime(NaN) = 2) and 1e300 as i64_MAX,
+# which next_prime overflowed into a search that never returned. gcd, lcm and
+# binomial had no check at all: gcd(1e300, 6) was -2 on x86 through Cyrius 6.6.7,
+# and lcm(-1e300, 1e300) trapped from 6.6.8 on.
+#
+# gcd and lcm convert MAGNITUDES (gcd always did), so their domain is |x| < 2^63.
+# The stdlib pair negates negative operands, and 0 - i64_MIN is i64_MIN again, so
+# -(2^63) itself broke lcm on EVERY toolchain: stdlib gcd(i64_MIN, 5) is -1, and
+# lcm(0-9223372036854775808, 5) divided i64_MIN by it and trapped.
+fn _eval_int_fn(e, fid, args, nargs) {
+    var x: i64[3];
+    x[1] = 0;
+    x[2] = 0;
+    var i = 0;
+    while (i < nargs) {
+        var v = load64(args + i * 8);
+        if (fid == EVF_GCD || fid == EVF_LCM) { v = f64_abs(v); }
+        var t, n = _int_arg(v);
+        if (is_ok(t) == 0) {
+            # No other argument than a prime is one: 0, not an error.
+            if (fid != EVF_ISPRIME) { eval_set_err(e, ABACO_ERR_MATH); }
+            return f64_from(0);
         }
-        eval_set_err(e, ABACO_ERR_UNKNOWN_FN);
-        return f64_from(0);
+        x[i] = n;
+        i = i + 1;
     }
+    var rt, r = _int_fn(fid, x[0], x[1], x[2]);
+    if (is_ok(rt) == 0) { eval_set_err(e, ABACO_ERR_MATH); return f64_from(0); }
+    return f64_from(r);
+}
 
-    eval_set_err(e, ABACO_ERR_UNKNOWN_FN);
+# The integer functions on i64 arguments: Ok(value), or Err(0) outside the
+# function's domain or for a result past i64. Both evaluators end here, so both
+# have the same domains. The value is exact; f64_from rounds it.
+fn _int_fn(fid, x, y, z) {
+    if (fid == EVF_ISPRIME) {
+        if (x < 0) { return Ok(0); }
+        return Ok(is_prime(x));
+    }
+    if (fid == EVF_FIBONACCI || fid == EVF_FIB) {
+        if (x < 0 || x > 92) { return Err(0); }
+        return Ok(fibonacci(x));
+    }
+    if (fid == EVF_NEXTPRIME) {
+        if (x < 0) { return Err(0); }
+        # 0 means i64 has no larger prime (x >= 2^63 - 25).
+        var np = next_prime(x);
+        if (np == 0) { return Err(0); }
+        return Ok(np);
+    }
+    if (fid == EVF_PREVPRIME) {
+        if (x < 0) { return Err(0); }
+        var pt, pv = prev_prime(x);
+        if (is_ok(pt) == 0) { return Err(0); }
+        return Ok(pv);
+    }
+    if (fid == EVF_TOTIENT) {
+        # Any x in i64: totient() factors by Pollard-Brent rho past trial
+        # division to 8191, a few ms at worst. Through 2.5.1 it trial-divided to
+        # sqrt(x), and x was capped at 10^12 (~10^6 steps; CHANGELOG 2.5.2).
+        if (x < 0) { return Err(0); }
+        return Ok(totient(x));
+    }
+    # 2.6.0: mu, tau, sigma and lambda take x >= 1; sigma refuses a sum past i64.
+    # Each factors x once (trial division, then Pollard-Brent).
+    if (fid == EVF_MOBIUS || fid == EVF_NUMDIV || fid == EVF_SIGMA || fid == EVF_CARMICHAEL) {
+        if (x < 1) { return Err(0); }
+        if (fid == EVF_MOBIUS) { return Ok(mobius(x)); }
+        if (fid == EVF_NUMDIV) { return Ok(num_divisors(x)); }
+        if (fid == EVF_CARMICHAEL) { return Ok(carmichael(x)); }
+        var st, sv = sum_divisors(x);
+        if (is_ok(st) == 0) { return Err(0); }
+        return Ok(sv);
+    }
+    if (fid == EVF_ISQRT) {
+        if (x < 0) { return Err(0); }
+        return Ok(_isqrt(x));
+    }
+    # 2.6.0: modinv(x, m) for m >= 1 and gcd(x, m) = 1; jacobi(x, n) for odd
+    # n >= 1.
+    if (fid == EVF_MODINV) {
+        var it, iv = mod_inverse(x, y);
+        if (is_ok(it) == 0) { return Err(0); }
+        return Ok(iv);
+    }
+    if (fid == EVF_JACOBI) {
+        var jt, jv = jacobi(x, y);
+        if (is_ok(jt) == 0) { return Err(0); }
+        return Ok(jv);
+    }
+    if (fid == EVF_GCD) { return Ok(gcd_int(x, y)); }
+    if (fid == EVF_LCM) {
+        # The stdlib lcm is (x / gcd) * y with no overflow check, so a result
+        # past i64 wrapped silently: lcm(2^62, 3) answered 2^62 through 2.4.7.
+        # For positive x and y the product fits exactly when
+        # x / g <= i64_MAX / y in integer division, so test that first.
+        if (x != 0 && y != 0) {
+            if (x / gcd_int(x, y) > ABACO_I64_MAX / y) { return Err(0); }
+        }
+        return Ok(lcm(x, y));
+    }
+    if (fid == EVF_BINOMIAL || fid == EVF_CHOOSE) {
+        # abaco_binomial (src/ntheory.cyr), not ganita's binomial: ganita
+        # answered -1 for a negative argument or a result it could not hold
+        # (passed through as the answer until 2.4.8), and multiplies before it
+        # divides, so it refused results above i64_MAX / k that fit — C(62, 31)
+        # was ABACO_ERR_MATH at 2.4.8. Exact iff the result fits.
+        var bt, bv = abaco_binomial(x, y);
+        if (is_ok(bt) == 0) { return Err(0); }
+        return Ok(bv);
+    }
+    if (fid == EVF_MODPOW) {
+        # modpow(x, y, m) = x^y mod m, m >= 1. A negative y is a power of x's
+        # inverse, refused when x has none mod m. 0 - y of y = -2^63 wraps back
+        # to -2^63, which mod_pow reads as the u64 2^63: still the right
+        # exponent.
+        if (z < 1) { return Err(0); }
+        var pbase = _mod_floor(x, z);
+        if (y >= 0) { return Ok(mod_pow(pbase, y, z)); }
+        var qt, qv = mod_inverse(pbase, z);
+        if (is_ok(qt) == 0) { return Err(0); }
+        return Ok(mod_pow(qv, 0 - y, z));
+    }
+    return Err(0);
+}
+
+# sinh, cosh, asinh, acosh or atanh of x, correctly rounded: src/real.cyr at 128
+# bits, and at more while the two ends of the result round apart. They cannot
+# for ever: at an algebraic x other than the ones answered here the value is
+# transcendental (Hermite-Lindemann), so it is no tie. `plain` is ganita's
+# plain value, which is right where there is nothing to round: NaN, an
+# infinity, a zero, and outside the domain.
+fn _eval_hyper(e, fid, x, plain) {
+    if (f64_eq(f64_sub(x, x), f64_from(0)) == 0) { return plain; }
+    if (f64_eq(plain, plain) == 0) { return 0x7FF8_0000_0000_0000; }
+    if (f64_eq(x, f64_from(0)) == 1) { return plain; }
+    if (fid == EVF_ACOSH && f64_eq(x, f64_from(1)) == 1) { return f64_from(0); }
+    if (fid == EVF_ATANH && f64_eq(f64_abs(x), f64_from(1)) == 1) { return plain; }
+    return _eval_by_real(e, fid, x);
+}
+
+# Function fid of the finite f64 x, by src/real.cyr.
+fn _eval_by_real(e, fid, x) {
+    var c = _eval_real(e);
+    if (c == 0) { eval_set_err(e, ABACO_ERR_NOMEM); return f64_from(0); }
+    var prec = _XR_FIRST;
+    loop {
+        _xr_pass(c, prec, 0);
+        var bits = _xr_to_f64(c, _ex_real_fn(c, fid, _xr_from_f64(c, x)));
+        var code = load64(c + _XC_CODE);
+        if (code == 0) { return bits; }
+        if (code == _XR_HUGE) { return _ex_infinity(load64(c + _XC_HUGE)); }
+        if (code != _XR_RETRY) { eval_set_err(e, ABACO_ERR_NOMEM); return f64_from(0); }
+        prec = prec * 2 + 64;
+    }
     return f64_from(0);
+}
+
+# 180/pi and pi/180, each as the f64 nearest to it and the f64 nearest to what
+# that leaves (docs/sources.md, "Angle conversion").
+enum AngleFactor {
+    _DEG_HI = 0x404C_A5DC_1A63_C1F8;
+    _DEG_LO = 0xBCE1_E7AB_4564_05F9;
+    _RAD_HI = 0x3F91_DF46_A252_9D39;
+    _RAD_LO = 0x3C15_C1D8_BECD_D291;
+}
+
+# x * (hi + lo), rounded once: the product as a pair, within 2^-100 of it, and
+# where the bound leaves two candidates, or an end of the pair would leave f64's
+# range, src/real.cyr. Through 2.8.0 both the factor and the product were
+# rounded.
+fn _eval_angle(e, fid, x, hi, lo) {
+    var ax = f64_abs(x);
+    if (f64_lt(ax, _f64_pow2i(900)) == 1 && f64_gt(ax, _f64_pow2i(0 - 900)) == 1) {
+        _dd_init();
+        var p, q = _two_product(x, hi);
+        q = f64_add(q, f64_mul(x, lo));
+        var slack = f64_mul(f64_abs(p), _f64_pow2i(0 - 100));
+        var r = f64_add(p, f64_sub(q, slack));
+        if (r == f64_add(p, f64_add(q, slack))) { return r; }
+    }
+    if (f64_eq(f64_sub(x, x), f64_from(0)) == 0 || f64_eq(x, f64_from(0)) == 1) { return x; }
+    return _eval_by_real(e, fid, x);
 }
 
 # ================================================================
@@ -2654,32 +2793,38 @@ fn call_function(e, name, args, nargs) {
 # ================================================================
 
 # Evaluate expression string, return f64 bits
-# Sets eval_err on the evaluator if error
+# Sets eval_err on the evaluator if error (and eval_err_at, eval_err_name)
 fn Evaluator_eval(e, expr) {
-    _eval_begin(e);
-    return _eval_run(e, expr);
+    if (_eval_read(e, expr) == 0) { return f64_from(0); }
+    var result = parse_expr(e);
+    _eval_end(e);
+    return result;
 }
 
-fn _eval_run(e, expr) {
-    var a = eval_arena(e);
-    var toks = _tok_alloc_a(a);
+# Start an evaluation of `expr`: its tokens, ready to be parsed. Returns how many
+# there are, or 0 with the error set.
+fn _eval_read(e, expr) {
+    store64(e + 72, expr);
+    eval_set_toks(e, 0);
+    _eval_rewind(e, 0);
+    var a = _eval_begin(e);
+    var toks = 0;
+    if (a != 0) { toks = _tok_alloc_a(a); }
+    if (toks == 0) { return _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0); }
     eval_set_toks(e, toks);
-    eval_set_pos(e, 0);
-    eval_set_err(e, ABACO_ERR_NONE);
-    eval_set_depth(e, 0);
     var nt, tok_ok = _tokenize_a(a, expr, toks);
-    if (tok_ok == 0) {
-        eval_set_ntoks(e, 0);
-        eval_set_err(e, ABACO_ERR_PARSE);
-        return f64_from(0);
-    }
+    if (tok_ok < 0) { return _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0); }
+    if (tok_ok == 0) { return _eval_fail_at(e, ABACO_ERR_PARSE, nt, 0); }
+    if (nt == 0) { return _eval_fail(e, ABACO_ERR_INVALID, 0, 0); }
     eval_set_ntoks(e, nt);
-    if (nt == 0) { eval_set_err(e, ABACO_ERR_INVALID); return f64_from(0); }
-    var result = parse_expr(e);
-    if (eval_err(e) == ABACO_ERR_NONE) { if (eval_pos(e) < eval_ntoks(e)) {
-            eval_set_err(e, ABACO_ERR_PARSE);
-        } }
-    return result;
+    return nt;
+}
+
+# A parse that met no error has to have used every token.
+fn _eval_end(e) {
+    if (eval_err(e) != ABACO_ERR_NONE) { return 0; }
+    if (eval_pos(e) < eval_ntoks(e)) { _eval_fail(e, ABACO_ERR_PARSE, eval_pos(e), 0); }
+    return 0;
 }
 
 # 1 for a token an expression can end on: an operand, or a postfix operator
@@ -2713,38 +2858,25 @@ fn _tok_can_end(t) {
 # complete expression that failed was cut back until something succeeded —
 # "1/0" previewed 1, "2+x" 2, "5*171!" 855, all with ABACO_ERR_NONE (2.4.9 audit).
 fn Evaluator_eval_partial(e, expr) {
-    _eval_begin(e);
-    return _eval_partial_run(e, expr);
-}
-
-fn _eval_partial_run(e, expr) {
-    var a = eval_arena(e);
-    var toks = _tok_alloc_a(a);
-    eval_set_toks(e, toks);
-    eval_set_pos(e, 0);
-    eval_set_err(e, ABACO_ERR_NONE);
-    eval_set_depth(e, 0);
-    var nt, tok_ok = _tokenize_a(a, expr, toks);
-    if (tok_ok == 0) {
-        eval_set_ntoks(e, 0);
-        eval_set_err(e, ABACO_ERR_PARSE);
-        return f64_from(0);
-    }
-    if (nt == 0) { eval_set_err(e, ABACO_ERR_INVALID); return f64_from(0); }
-
-    eval_set_ntoks(e, nt);
+    var nt = _eval_read(e, expr);
+    if (nt == 0) { return f64_from(0); }
+    var toks = eval_toks(e);
     var result = parse_expr(e);
     var err = eval_err(e);
     if (err == ABACO_ERR_NONE) {
-        if (eval_pos(e) != nt) { eval_set_err(e, ABACO_ERR_PARSE); }
+        _eval_end(e);
         return result;
     }
     if (err != ABACO_ERR_PARSE && err != ABACO_ERR_INVALID) { return result; }
 
+    # Where the whole text failed: a prefix that fails to become an expression
+    # reports that place, not one in the prefix.
+    var err_at = eval_err_at(e);
+    var end = strlen(expr);
     var k = _partial_cut(toks, nt);
     var tries = 0;
     while (tries < ABACO_PARTIAL_TRIES) {
-        if (k == 0) { eval_set_err(e, ABACO_ERR_INVALID); return f64_from(0); }
+        if (k == 0) { _eval_fail_at(e, ABACO_ERR_INVALID, err_at, 0); return f64_from(0); }
         var open = 0;
         var i = 0;
         while (i < k) {
@@ -2753,23 +2885,20 @@ fn _eval_partial_run(e, expr) {
             if (t == TOK_RPAREN) { open = open - 1; }
             i = i + 1;
         }
-        if (open < 0 || k + open > ABACO_MAX_TOKENS) { eval_set_err(e, ABACO_ERR_PARSE); return f64_from(0); }
+        if (open < 0 || k + open > ABACO_MAX_TOKENS) {
+            _eval_fail_at(e, ABACO_ERR_PARSE, err_at, 0);
+            return f64_from(0);
+        }
         var call_at = _partial_open_call(toks, k);
         i = 0;
         while (i < open) {
-            tok_set(toks, k + i, TOK_RPAREN, 0);
+            tok_set_at(toks, k + i, TOK_RPAREN, 0, end);
             i = i + 1;
         }
-        eval_set_ntoks(e, k + open);
-        eval_set_pos(e, 0);
-        eval_set_err(e, ABACO_ERR_NONE);
-        eval_set_depth(e, 0);
+        _eval_rewind(e, k + open);
         result = parse_expr(e);
+        _eval_end(e);
         var e2 = eval_err(e);
-        if (e2 == ABACO_ERR_NONE && eval_pos(e) != k + open) {
-            eval_set_err(e, ABACO_ERR_PARSE);
-            return result;
-        }
         # Closing a call the user is still typing can invent an error they
         # never typed: "2+max(7" closed is max(7), one argument short (an arity
         # error since 2.4.10, UNKNOWN_FN before). Back off
@@ -2782,7 +2911,7 @@ fn _eval_partial_run(e, expr) {
             return result;
         }
     }
-    eval_set_err(e, err);
+    _eval_fail_at(e, err, err_at, 0);
     return f64_from(0);
 }
 
@@ -2826,9 +2955,16 @@ fn _partial_open_call(toks, k) {
     return 0 - 1;
 }
 
-# Evaluate and return as Value (Integer if whole, Float otherwise)
+# Evaluate and return as Value (Integer if whole, Float otherwise), or 0 with
+# ABACO_ERR_NOMEM when the allocator refuses the Value.
 fn Evaluator_eval_value(e, expr) {
     var result = Evaluator_eval(e, expr);
+    var v = _eval_value(e, result);
+    if (v == 0) { _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0); }
+    return v;
+}
+
+fn _eval_value(e, result) {
     if (eval_err(e) != ABACO_ERR_NONE) { return Value_float(result); }
     # Checked, not a bare f64_to round-trip: on Cyrius 6.6.8+ that saturates
     # 2^63 to i64_MAX, which f64_from rounds back to 2^63, so `2^63` came back
@@ -2840,4 +2976,638 @@ fn Evaluator_eval_value(e, expr) {
         }
     }
     return Value_float(result);
+}
+
+# ================================================================
+# Exact evaluation
+# ================================================================
+#
+# Evaluator_eval_exact takes the text for the real number it describes — 0.1 is
+# one tenth, pi is pi, a variable is the f64 it holds — and rounds that number
+# once, ties to even: 0.1+0.2 is 0.3, 1e16+1-1e16 is 1, sin(pi) is 0. The parser
+# above runs over src/real.cyr's numbers at 128 bits, then at 320, then at 1280
+# and more, until the result's bound rounds to one f64. Method, conventions and
+# what is refused: docs/adr/0005-exact-evaluation.md.
+#
+# What is no real number is what Evaluator_eval gives: 1/ln(0) is 0, sqrt(0-1)
+# is NaN, 1e308*10 is +Inf, all three with ABACO_ERR_NONE. Zero has no sign.
+
+# Evaluate `expr` exactly and return the f64 nearest to its value. The error
+# codes are Evaluator_eval's, and ABACO_ERR_UNDECIDED for what the passes leave
+# open: never a guess.
+fn Evaluator_eval_exact(e, expr) {
+    var nt = _eval_read(e, expr);
+    if (nt == 0) { return f64_from(0); }
+    # A number alone was rounded once when it was read, whatever its length.
+    if (nt == 1 && tok_type(eval_toks(e), 0) == TOK_NUMBER) {
+        return tok_val(eval_toks(e), 0);
+    }
+    var c = _eval_real(e);
+    if (c == 0) {
+        _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0);
+        return f64_from(0);
+    }
+    var pass = 1;
+    var prec = _XR_FIRST;
+    # The exponents met so far, as the last pass allows for them.
+    var top = 0;
+    var low = 0;
+    loop {
+        _xr_pass(c, prec, pass > 2);
+        _eval_rewind(e, nt);
+        var bits = _ex_pass(e, c);
+        var code = load64(c + _XC_CODE);
+        var more = 0;
+        if (load64(c + _XC_TOP) > top && top < _XR_TOP) {
+            top = _xr_min(load64(c + _XC_TOP), _XR_TOP);
+            more = 1;
+        }
+        if (0 - load64(c + _XC_LOW) > low && low < _XR_TOP) {
+            low = _xr_min(0 - load64(c + _XC_LOW), _XR_TOP);
+            more = 1;
+        }
+        # The last pass is made again if it met an exponent no pass before had.
+        if (code != _XR_RETRY && (code != _XR_UNDECIDED || pass < 3 || more == 0)) { return bits; }
+        prec = _XR_SECOND;
+        if (pass > 1) { prec = _XR_LAST + top + low; }
+        pass = pass + 1;
+    }
+    return f64_from(0);
+}
+
+# One pass: the value's bits, or 0 with the error set.
+fn _ex_pass(e, c) {
+    store64(e + 88, 1);
+    var v = parse_expr(e);
+    store64(e + 88, 0);
+    _eval_end(e);
+    if (eval_err(e) != ABACO_ERR_NONE) { return f64_from(0); }
+    var kind = load64(v + _XN_BALL);
+    if (kind == _XR_FAROUT || kind == _XR_SPECIAL) { return _ex_infinity(load64(v + _XN_S)); }
+    var bits = _xr_to_f64(c, v);
+    if (load64(c + _XC_CODE) == 0) { return bits; }
+    _ex_end(e, 0, eval_ntoks(e), 0);
+    # The rounding of the result has no place in the text.
+    store64(e + 56, 0 - 1);
+    return f64_from(0);
+}
+
+# The infinity of sign s, or the NaN for s = 0.
+fn _ex_infinity(s) {
+    if (s > 0) { return 0x7FF0_0000_0000_0000; }
+    if (s < 0) { return 0xFFF0_0000_0000_0000; }
+    return 0x7FF8_0000_0000_0000;
+}
+
+# Ends a step at token i, about `name`: v in the pass's own memory, or 0 with
+# the error set when the state's code says there is no value.
+fn _ex_end(e, v, i, name) {
+    var c = load64(e + 80);
+    if (load64(c + _XC_CODE) == _XR_HUGE) {
+        store64(c + _XC_CODE, 0);
+        v = _xr_other(c, _XR_FAROUT, load64(c + _XC_HUGE));
+    }
+    v = _xr_keep(c, v);
+    if (v != 0) { return v; }
+    var code = load64(c + _XC_CODE);
+    if (code == _XR_NOMEM) { _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0); }
+    elif (code > 0) { _eval_fail(e, code, i, name); }
+    else { _eval_fail(e, ABACO_ERR_UNDECIDED, i, name); }
+    return 0;
+}
+
+# Refuses a step with `code`, unless an earlier refusal stands. Returns 0.
+fn _ex_refuse(c, code) {
+    if (load64(c + _XC_CODE) == 0) { store64(c + _XC_CODE, code); }
+    return 0;
+}
+
+# 1 for a real number that is followed: no infinity, no NaN and not past
+# 2^(2^40).
+fn _ex_plain(v) { return load64(v + _XN_BALL) <= _XR_BALL; }
+
+# ---- the parser's steps ----
+
+fn _ex_literal(e, i) {
+    var text = load64(e + 72);
+    return _ex_end(e, _xr_decimal(load64(e + 80), text, tok_at(eval_toks(e), i), strlen(text)), i, 0);
+}
+
+# A constant or a variable, looked up in the order parse_primary has.
+fn _ex_name(e, name, i) {
+    var c = load64(e + 80);
+    var v = 0;
+    if (streq(name, "pi") == 1 || streq(name, "PI") == 1) { v = _xr_pi(c); }
+    elif (streq(name, "e") == 1 || streq(name, "E") == 1) { v = _xr_exp(c, _xr_int(c, 1)); }
+    elif (streq(name, "tau") == 1 || streq(name, "TAU") == 1) { v = _xr_scale(c, _xr_pi(c), 1); }
+    elif (map_has(eval_vars(e), name) == 1) { v = _ex_from(c, map_get(eval_vars(e), name)); }
+    else {
+        _eval_fail(e, ABACO_ERR_UNKNOWN_VAR, i, name);
+        return 0;
+    }
+    return _ex_end(e, v, i, name);
+}
+
+# -v, in place: a value of the parser's is its own.
+fn _ex_neg(v) {
+    if (v != 0) { store64(v + _XN_S, 0 - load64(v + _XN_S)); }
+    return v;
+}
+
+fn _ex_percent(e, v, i) {
+    var c = load64(e + 80);
+    if (_ex_plain(v) == 0) { return _ex_end(e, _ex_beyond(c, TOK_SLASH, v, _xr_int(c, 100)), i, 0); }
+    return _ex_end(e, _xr_div(c, v, _xr_int(c, 100)), i, 0);
+}
+
+fn _ex_bang(e, v, i) {
+    return _ex_end(e, _ex_factorial(load64(e + 80), v), i, 0);
+}
+
+# a `t` b, for the operator token t.
+fn _ex_binary(e, t, a, b, i) {
+    return _ex_end(e, _ex_two(load64(e + 80), t, a, b), i, 0);
+}
+
+fn _ex_two(c, t, a, b) {
+    if (t == TOK_SLASH || t == TOK_PERCENT) {
+        if (_ex_plain(b) == 1) {
+            if (_xr_sign(c, b) == 0) { return _ex_refuse(c, ABACO_ERR_DIV_ZERO); }
+        }
+    }
+    if (_ex_plain(a) == 0 || _ex_plain(b) == 0) { return _ex_beyond(c, t, a, b); }
+    if (t == TOK_PLUS) { return _xr_add(c, a, b); }
+    if (t == TOK_MINUS) { return _xr_sub(c, a, b); }
+    if (t == TOK_STAR) { return _xr_mul(c, a, b); }
+    if (t == TOK_SLASH) { return _xr_div(c, a, b); }
+    if (t == TOK_POWER) { return _ex_pow(c, a, b); }
+    # Floored, as _eval_mod: a - b*floor(a/b).
+    return _xr_sub(c, a, _xr_mul(c, b, _xr_floor(c, _xr_div(c, a, b))));
+}
+
+# a^b for real a and b, by eval_pow's table: 1 for b = 0, +Inf for 0 to a
+# negative power, NaN for a negative a and a b that is no integer.
+fn _ex_pow(c, a, b) {
+    if (_xr_zero(b) == 1 || _xr_one(a) == 1) { return _xr_int(c, 1); }
+    var sign = _xr_sign(c, a);
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    if (sign == 0) {
+        var side = _xr_sign(c, b);
+        if (side < 0) { return _xr_other(c, _XR_SPECIAL, 1); }
+        return _xr_int(c, side == 0);
+    }
+    # b as an integer, where that matters: for a negative a, and to stay exact.
+    var whole = 0;
+    if (load64(b + _XN_BALL) == _XR_RATIONAL) {
+        if (_xr_whole(b) == 1) { whole = b; }
+    } elif (sign < 0) {
+        whole = _xr_integer(c, b);
+        if (load64(c + _XC_CODE) != 0) { return 0; }
+    }
+    if (sign < 0 && whole == 0) { return _xr_other(c, _XR_SPECIAL, 0); }
+    if (whole != 0 && load64(a + _XN_BALL) == _XR_RATIONAL && _xr_top(whole) <= 60) {
+        var r = _xr_power(c, a, _xr_magnitude(whole));
+        if (load64(whole + _XN_S) > 0) {
+            if (r != 0 || load64(c + _XC_CODE) != 0) { return r; }
+        } else {
+            if (load64(c + _XC_CODE) == _XR_HUGE) {
+                # 1 over a value past 2^(2^40): next to nothing.
+                store64(c + _XC_CODE, 0);
+                return _xr_speck(c);
+            }
+            if (r != 0 || load64(c + _XC_CODE) != 0) { return _xr_div(c, _xr_int(c, 1), r); }
+        }
+    }
+    if (whole == 0 && load64(b + _XN_BALL) == _XR_RATIONAL && load64(b + _XN_E) == 0 - 1) {
+        if (_xr_one(_xr_scale(c, b, 1)) == 1) { return _xr_sqrt(c, a); }
+    }
+    # |a|^b = e^(b*ln |a|), negative for a negative a and an odd b.
+    var p = _xr_exp(c, _xr_mul(c, b, _xr_ln(c, _xr_abs(c, a))));
+    if (sign < 0) {
+        if (load64(whole + _XN_E) == 0 && load64(whole + _XN_S) != 0) {
+            store64(c + _XC_HUGE, 0 - load64(c + _XC_HUGE));
+            return _xr_neg(c, p);
+        }
+    }
+    return p;
+}
+
+# n!, exactly, for an integer 0 to 170, as Evaluator_eval.
+fn _ex_factorial(c, v) {
+    if (_ex_plain(v) == 0) { return _ex_refuse(c, ABACO_ERR_MATH); }
+    var t, n = _ex_to_i64(c, v);
+    if (t == 0 || n < 0 || n > 170) { return _ex_refuse(c, ABACO_ERR_MATH); }
+    var r = _xr_nat_of(c, 1);
+    var k = 2;
+    while (k <= n) {
+        r = _xr_nat_muladd(c, r, k, 0);
+        k = k + 1;
+    }
+    return _xr_rat(c, 1, r, 0, 0);
+}
+
+# (1, v) when v is an integer inside i64, else (0, 0), which is also the answer
+# when the state's code is set.
+fn _ex_to_i64(c, v): (i64, i64) {
+    if (v == 0) { return (0, 0); }
+    # A ball wholly past 2^64 need not be known to be an integer.
+    var top = _xr_top(v);
+    if (load64(v + _XN_BALL) == _XR_BALL && top > 66) {
+        if (load64(v + _XN_RE) + 31 < top - 2) { return (0, 0); }
+    }
+    var w = _xr_integer(c, v);
+    if (w == 0) { return (0, 0); }
+    if (load64(w + _XN_S) == 0) { return (1, 0); }
+    if (_xr_top(w) > 64) { return (0, 0); }
+    var m = _xr_magnitude(w);
+    if (load64(w + _XN_S) < 0) {
+        if (m < 0 && m != ABACO_I64_MIN) { return (0, 0); }
+        return (1, 0 - m);
+    }
+    if (m < 0) { return (0, 0); }
+    return (1, m);
+}
+
+# ---- infinities and NaNs ----
+
+# A number from f64 bits: exactly, or as the infinity or NaN they are.
+fn _ex_from(c, bits) {
+    if (f64_eq(f64_sub(bits, bits), f64_from(0)) == 1) { return _xr_from_f64(c, bits); }
+    var s = 0;
+    if (bits == 0x7FF0_0000_0000_0000) { s = 1; }
+    if (bits == 0xFFF0_0000_0000_0000) { s = 0 - 1; }
+    return _xr_other(c, _XR_SPECIAL, s);
+}
+
+# The f64 that answers for v beside an infinity or a NaN: itself if it is one,
+# and otherwise v's sign, 1, 0 or -1.
+fn _ex_stand(c, v) {
+    var kind = load64(v + _XN_BALL);
+    if (kind == _XR_SPECIAL) { return _ex_infinity(load64(v + _XN_S)); }
+    if (kind == _XR_FAROUT) { return f64_from(load64(v + _XN_S)); }
+    return f64_from(_xr_sign(c, v));
+}
+
+# a `t` b when one of them is no number that is followed. Beside an infinity or
+# a NaN the f64 rules decide, and only the other operand's sign counts, or for
+# `^` its size against 1 and its parity. A value past 2^(2^40) with nothing but
+# reals beside it is followed no further.
+fn _ex_beyond(c, t, a, b) {
+    var ak = load64(a + _XN_BALL);
+    var bk = load64(b + _XN_BALL);
+    if (ak != _XR_SPECIAL && bk != _XR_SPECIAL) { return _ex_refuse(c, _XR_UNDECIDED); }
+    if (t == TOK_POWER) { return _ex_from(c, eval_pow(_ex_stand_base(c, a), _ex_stand_power(c, b))); }
+    var x = _ex_stand(c, a);
+    var y = _ex_stand(c, b);
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    if (t == TOK_PLUS) { return _ex_from(c, f64_add(x, y)); }
+    if (t == TOK_MINUS) { return _ex_from(c, f64_sub(x, y)); }
+    if (t == TOK_STAR) { return _ex_from(c, f64_mul(x, y)); }
+    if (t == TOK_SLASH) { return _ex_from(c, f64_div(x, y)); }
+    # a % +/-Inf is a itself, an infinity or a NaN, as _eval_mod has it.
+    var r = _eval_mod(x, y);
+    if (f64_eq(r, x) == 1) { return a; }
+    return _ex_from(c, r);
+}
+
+# A base as eval_pow has to see it beside an infinite or NaN exponent: 0, or
+# with v's sign 1/2, 1 or 2 as |v| is below, at or above 1.
+fn _ex_stand_base(c, v) {
+    var kind = load64(v + _XN_BALL);
+    var s = _ex_stand(c, v);
+    if (kind == _XR_SPECIAL) { return s; }
+    if (kind == _XR_FAROUT) { return f64_mul(s, f64_from(2)); }
+    return f64_mul(s, _f64_pow2i(_xr_cmp(c, _xr_abs(c, v), _xr_int(c, 1))));
+}
+
+# An exponent as eval_pow has to see it beside an infinite or NaN base: 0, or
+# with v's sign 1 for an odd integer and 2 for anything else.
+fn _ex_stand_power(c, v) {
+    var kind = load64(v + _XN_BALL);
+    if (kind == _XR_FAROUT) { return _ex_refuse(c, _XR_UNDECIDED); }
+    var s = _ex_stand(c, v);
+    if (kind == _XR_SPECIAL) { return s; }
+    var w = _xr_integer(c, v);
+    if (w != 0) {
+        if (load64(w + _XN_E) == 0) { return s; }
+    }
+    return f64_mul(s, f64_from(2));
+}
+
+# ---- calls ----
+
+# Function `name` of the `n` numbers at `args`.
+fn _ex_call(e, name, args, n, i) {
+    var fid = _fn_checked(e, name, n);
+    if (fid == EVF_NONE) {
+        _eval_fail(e, eval_err(e), i, name);
+        return 0;
+    }
+    return _ex_end(e, _ex_fn(e, fid, name, args, n), i, name);
+}
+
+fn _ex_fn(e, fid, name, args, n) {
+    var c = load64(e + 80);
+    var k = 0;
+    while (k < n) {
+        if (_ex_plain(load64(args + 8 * k)) == 0) { return _ex_fn_beyond(e, fid, name, args, n); }
+        k = k + 1;
+    }
+    if (fid == EVF_MEAN || fid == EVF_AVG) { return _ex_mean(c, args, n); }
+    if (fid == EVF_MEDIAN) { return _ex_order(c, args, n, (n - 1) / 2, n / 2); }
+    if (fid == EVF_STDDEV || fid == EVF_STDEV) { return _ex_stddev(c, args, n); }
+    var a = load64(args);
+    if (n == 1) {
+        if (fid == EVF_ABS) { return _xr_abs(c, a); }
+        if (fid == EVF_CEIL) { return _xr_neg(c, _xr_floor(c, _xr_neg(c, a))); }
+        if (fid == EVF_FLOOR) { return _xr_floor(c, a); }
+        if (fid == EVF_ROUND) { return _ex_round(c, a); }
+        if (fid == EVF_TRUNC) { return _xr_trunc(c, a); }
+        if (fid == EVF_FRACT) { return _xr_sub(c, a, _xr_floor(c, a)); }
+        if (fid == EVF_SIGN || fid == EVF_SGN) { return _xr_int(c, _xr_sign(c, a)); }
+        if (fid == EVF_FACTORIAL) { return _ex_factorial(c, a); }
+        if (_fn_is_real(fid) == 1) { return _ex_real_fn(c, fid, a); }
+    }
+    if (n == 2) {
+        if (fid == EVF_MIN) { return _ex_order(c, args, 2, 0, 0); }
+        if (fid == EVF_MAX) { return _ex_order(c, args, 2, 1, 1); }
+        if (fid == EVF_POW) { return _ex_pow(c, a, load64(args + 8)); }
+        if (fid == EVF_ATAN2) { return _ex_atan2(c, a, load64(args + 8)); }
+    }
+    return _ex_int_fn(c, fid, args, n);
+}
+
+# 1 for the functions of _ex_real_fn.
+fn _fn_is_real(fid) {
+    if (fid == EVF_SQRT || fid == EVF_SIN || fid == EVF_COS || fid == EVF_TAN) { return 1; }
+    if (fid == EVF_LOG || fid == EVF_LOG10 || fid == EVF_LN || fid == EVF_LOG2 || fid == EVF_EXP) { return 1; }
+    if (fid == EVF_ASIN || fid == EVF_ACOS || fid == EVF_ATAN || fid == EVF_DEG || fid == EVF_RAD) { return 1; }
+    if (fid == EVF_SINH || fid == EVF_COSH || fid == EVF_TANH) { return 1; }
+    return fid == EVF_ASINH || fid == EVF_ACOSH || fid == EVF_ATANH;
+}
+
+# A real function of one number. Outside its domain it is NaN, and where it has
+# a pole an infinity, as the f64 functions are.
+fn _ex_real_fn(c, fid, a) {
+    if (fid == EVF_SIN) { return _xr_sin(c, a, 0); }
+    if (fid == EVF_COS) { return _xr_sin(c, a, 1); }
+    if (fid == EVF_EXP) { return _xr_exp(c, a); }
+    if (fid == EVF_ATAN) { return _xr_atan(c, a); }
+    if (fid == EVF_SINH) { return _xr_sinh(c, a, 0); }
+    if (fid == EVF_COSH) { return _xr_sinh(c, a, 1); }
+    if (fid == EVF_TANH) { return _xr_tanh(c, a); }
+    if (fid == EVF_ASINH) { return _xr_asinh(c, a); }
+    if (fid == EVF_DEG) { return _xr_div(c, _xr_mul(c, a, _xr_int(c, 180)), _xr_pi(c)); }
+    if (fid == EVF_RAD) { return _xr_div(c, _xr_mul(c, a, _xr_pi(c)), _xr_int(c, 180)); }
+    if (fid == EVF_TAN) {
+        var cos = _xr_sin(c, a, 1);
+        var sin = _xr_sin(c, a, 0);
+        # The pole at pi/2 + k*pi: +Inf for an even k and -Inf for an odd one,
+        # as IEEE 754-2019 9.2 has tanPi.
+        if (_xr_sign(c, cos) == 0) { return _xr_other(c, _XR_SPECIAL, _xr_sign(c, sin)); }
+        return _xr_div(c, sin, cos);
+    }
+    var one = _xr_int(c, 1);
+    if (fid == EVF_ACOSH) {
+        var over = _xr_cmp(c, a, one);
+        if (load64(c + _XC_CODE) != 0) { return 0; }
+        if (over < 0) { return _xr_other(c, _XR_SPECIAL, 0); }
+        if (over == 0) { return _xr_int(c, 0); }
+        return _xr_acosh(c, a);
+    }
+    var sign = _xr_sign(c, a);
+    if (fid == EVF_ASIN || fid == EVF_ACOS || fid == EVF_ATANH) {
+        var side = _xr_cmp(c, _xr_abs(c, a), one);
+        if (load64(c + _XC_CODE) != 0) { return 0; }
+        if (side > 0) { return _xr_other(c, _XR_SPECIAL, 0); }
+        if (side < 0) {
+            if (fid == EVF_ASIN) { return _xr_asin(c, a); }
+            if (fid == EVF_ACOS) { return _xr_acos(c, a); }
+            return _xr_atanh(c, a);
+        }
+        if (fid == EVF_ATANH) { return _xr_other(c, _XR_SPECIAL, sign); }
+        if (fid == EVF_ASIN) { return _xr_scale(c, _xr_mul(c, _xr_int(c, sign), _xr_pi(c)), 0 - 1); }
+        if (sign > 0) { return _xr_int(c, 0); }
+        return _xr_pi(c);
+    }
+    # The square root and the logarithms.
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    if (sign < 0) { return _xr_other(c, _XR_SPECIAL, 0); }
+    if (fid == EVF_SQRT) {
+        if (sign == 0) { return _xr_int(c, 0); }
+        return _xr_sqrt(c, a);
+    }
+    if (sign == 0) { return _xr_other(c, _XR_SPECIAL, 0 - 1); }
+    if (fid == EVF_LN) { return _xr_ln(c, a); }
+    if (fid == EVF_LOG2) { return _xr_log2(c, a); }
+    return _xr_log10(c, a);
+}
+
+# The nearest integer to a, from a half away from zero.
+fn _ex_round(c, a) {
+    var sign = _xr_sign(c, a);
+    var half = _xr_scale(c, _xr_int(c, 1), 0 - 1);
+    if (sign < 0) { return _xr_neg(c, _xr_floor(c, _xr_add(c, _xr_neg(c, a), half))); }
+    return _xr_floor(c, _xr_add(c, a, half));
+}
+
+# An integer function, by _int_fn, so with Evaluator_eval's domains.
+fn _ex_int_fn(c, fid, args, n) {
+    var x: i64[3];
+    x[1] = 0;
+    x[2] = 0;
+    var k = 0;
+    while (k < n) {
+        var v = load64(args + 8 * k);
+        if (fid == EVF_GCD || fid == EVF_LCM) { v = _xr_abs(c, v); }
+        var t, w = _ex_to_i64(c, v);
+        if (load64(c + _XC_CODE) != 0) { return 0; }
+        if (t == 0) {
+            if (fid == EVF_ISPRIME) { return _ex_isprime(c, v); }
+            return _ex_refuse(c, ABACO_ERR_MATH);
+        }
+        x[k] = w;
+        k = k + 1;
+    }
+    var rt, r = _int_fn(fid, x[0], x[1], x[2]);
+    if (is_ok(rt) == 0) { return _ex_refuse(c, ABACO_ERR_MATH); }
+    return _xr_int(c, r);
+}
+
+# isprime for a number outside i64. Evaluator_eval need not look: an f64 there is
+# even. Here it can be an odd integer. A failed strong test proves it composite,
+# whatever its size; passing the test to the first 13 prime bases proves it prime
+# below 3317044064679887385961981 (Sorenson and Webster 2017), and above that it
+# is not decided. Nor is an integer of more than 256 bits without a small factor.
+fn _ex_isprime(c, v) {
+    var w = _xr_integer(c, v);
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    if (w == 0) { return _xr_int(c, 0); }
+    if (load64(w + _XN_S) < 0 || load64(w + _XN_E) > 0) { return _xr_int(c, 0); }
+    var n = load64(w + _XN_N);
+    var bases = "\x02\x03\x05\x07\x0b\x0d\x11\x13\x17\x1d\x1f\x25\x29";
+    var rem = 0;
+    var k = 1;
+    while (k < 13) {
+        if (_xr_nat_div(c, n, _xr_nat_of(c, load8(bases + k)), &rem) == 0) { return 0; }
+        if (load64(rem) == 0) { return _xr_int(c, 0); }
+        k = k + 1;
+    }
+    if (_xr_nat_bits(n) > 256) { return _ex_refuse(c, _XR_UNDECIDED); }
+    k = 0;
+    while (k < 13) {
+        var passes = _xr_nat_strong(c, n, load8(bases + k));
+        if (load64(c + _XC_CODE) != 0) { return 0; }
+        if (passes == 0) { return _xr_int(c, 0); }
+        k = k + 1;
+    }
+    # 3317044064679887385961981 in limbs, the least first.
+    var limit: i64[4];
+    limit[0] = 3;
+    limit[1] = 0x410A5FD;
+    limit[2] = 0xADC5B22;
+    limit[3] = 0x2BE6951;
+    if (_xr_nat_cmp(n, &limit) >= 0) { return _ex_refuse(c, _XR_UNDECIDED); }
+    return _xr_int(c, 1);
+}
+
+# The angle of the point (b, a), from -pi to pi: atan2 with zero's sign taken
+# for +.
+fn _ex_atan2(c, a, b) {
+    var up = _xr_sign(c, a);
+    var right = _xr_sign(c, b);
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    if (right == 0) { return _xr_scale(c, _xr_mul(c, _xr_int(c, up), _xr_pi(c)), 0 - 1); }
+    var r = _xr_int(c, 0);
+    if (up != 0) { r = _xr_atan(c, _xr_div(c, a, b)); }
+    if (right > 0) { return r; }
+    if (up < 0) { return _xr_sub(c, r, _xr_pi(c)); }
+    return _xr_add(c, r, _xr_pi(c));
+}
+
+fn _ex_mean(c, args, n) {
+    var sum = _xr_int(c, 0);
+    var k = 0;
+    while (k < n) {
+        sum = _xr_add(c, sum, load64(args + 8 * k));
+        k = k + 1;
+    }
+    return _xr_div(c, sum, _xr_int(c, n));
+}
+
+# The population standard deviation, sqrt(sum((x - mean)^2)/n).
+fn _ex_stddev(c, args, n) {
+    var mean = _ex_mean(c, args, n);
+    var sum = _xr_int(c, 0);
+    var k = 0;
+    while (k < n) {
+        var d = _xr_sub(c, load64(args + 8 * k), mean);
+        sum = _xr_add(c, sum, _xr_mul(c, d, d));
+        k = k + 1;
+    }
+    var v = _xr_div(c, sum, _xr_int(c, n));
+    if (_xr_sign(c, v) <= 0) { return _xr_int(c, 0); }
+    return _xr_sqrt(c, v);
+}
+
+# Order statistics j to k, 0 <= j <= k < n, averaged: the numbers' lower ends put
+# in order bound the answer from below, and their upper ends from above,
+# whichever way two balls that overlap compare.
+fn _ex_order(c, args, n, j, k) {
+    var lo = _xr_words(c, n);
+    var hi = _xr_words(c, n);
+    if (lo == 0 || hi == 0) { return 0; }
+    var i = 0;
+    while (i < n) {
+        var a, b = _xr_ends(c, load64(args + 8 * i));
+        if (load64(c + _XC_CODE) != 0) { return 0; }
+        _ex_insert(c, lo, i, a);
+        _ex_insert(c, hi, i, b);
+        i = i + 1;
+    }
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    var x = load64(lo + 8 * j);
+    var y = load64(hi + 8 * j);
+    if (k != j) {
+        # The means of the ends are ends too, and no numbers met.
+        var top = load64(c + _XC_TOP);
+        var low = load64(c + _XC_LOW);
+        x = _xr_scale(c, _xr_add(c, x, load64(lo + 8 * k)), 0 - 1);
+        y = _xr_scale(c, _xr_add(c, y, load64(hi + 8 * k)), 0 - 1);
+        store64(c + _XC_TOP, top);
+        store64(c + _XC_LOW, low);
+    }
+    if (x == y) { return x; }
+    if (_xr_cmp(c, x, y) == 0) { return _xr_seen(c, x); }
+    return _xr_hull(c, x, y);
+}
+
+# Puts the rational v in its place among the n in order at `list`.
+fn _ex_insert(c, list, n, v) {
+    var go = 1;
+    while (go == 1 && n > 0) {
+        var before = load64(list + 8 * (n - 1));
+        if (_xr_cmp(c, before, v) <= 0) { go = 0; }
+        else {
+            store64(list + 8 * n, before);
+            n = n - 1;
+        }
+    }
+    store64(list + 8 * n, v);
+    return 0;
+}
+
+# A call one of whose arguments is no number that is followed. Beside an
+# infinity or a NaN, call_function says what comes out, with 1, 0 or -1 for
+# every real; where that is a real, it is worked out here.
+fn _ex_fn_beyond(e, fid, name, args, n) {
+    var c = load64(e + 80);
+    var stand: i64[32];
+    var special = 0;
+    var far = 0;
+    var below = 0;                                # how many are -Inf
+    var k = 0;
+    while (k < n) {
+        var v = load64(args + 8 * k);
+        stand[k] = f64_from(0);
+        if (load64(v + _XN_BALL) == _XR_SPECIAL || fid == EVF_ATAN2) { stand[k] = _ex_stand(c, v); }
+        if (load64(v + _XN_BALL) == _XR_SPECIAL) { special = 1; }
+        if (load64(v + _XN_BALL) == _XR_FAROUT) { far = 1; }
+        if (stand[k] == 0xFFF0_0000_0000_0000) { below = below + 1; }
+        k = k + 1;
+    }
+    if (special == 0 || far == 1) { return _ex_refuse(c, _XR_UNDECIDED); }
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    var a = load64(args);
+    if (fid == EVF_POW) { return _ex_beyond(c, TOK_POWER, a, load64(args + 8)); }
+    var r = call_function(e, name, &stand, n);
+    if (eval_err(e) != ABACO_ERR_NONE) { return _ex_refuse(c, eval_err(e)); }
+    var s = f64_to(f64_sign(r));
+    if (f64_eq(f64_sub(r, r), f64_from(0)) == 0) { return _ex_from(c, r); }
+    if (fid == EVF_ATAN) { return _xr_scale(c, _xr_mul(c, _xr_int(c, s), _xr_pi(c)), 0 - 1); }
+    if (fid == EVF_ATAN2) {
+        # A multiple of pi/4.
+        var q = f64_to(f64_round_half_away(f64_div(f64_mul(r, f64_from(4)), CONST_PI)));
+        return _xr_scale(c, _xr_mul(c, _xr_int(c, q), _xr_pi(c)), 0 - 2);
+    }
+    if (fid == EVF_MIN || fid == EVF_MAX) {
+        if (_ex_plain(a) == 1) { return a; }
+        return load64(args + 8);
+    }
+    if (fid == EVF_MEDIAN) {
+        # The middle ones are reals: the infinities below them shift the rest.
+        var reals = _xr_words(c, n);
+        if (reals == 0) { return 0; }
+        var m = 0;
+        k = 0;
+        while (k < n) {
+            if (_ex_plain(load64(args + 8 * k)) == 1) {
+                store64(reals + 8 * m, load64(args + 8 * k));
+                m = m + 1;
+            }
+            k = k + 1;
+        }
+        return _ex_order(c, reals, m, (n - 1) / 2 - below, n / 2 - below);
+    }
+    return _xr_from_f64(c, r);
 }

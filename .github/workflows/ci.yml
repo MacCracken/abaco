@@ -162,12 +162,17 @@ jobs:
           [ $fail -eq 0 ] || { echo "test failures"; exit 1; }
 
       - name: Fuzz (smoke)
+        # CYRIUS_DCE=0 here and in the two bench steps: on x86_64 the toolchain's
+        # dead-code elimination refuses to emit programs like these (it finds that
+        # it damaged a live function; cyrius issue 2026-12-23-dce-refuses-a-live-
+        # fn-after-a-dead-jump-table). The smoke build above keeps DCE, and so do
+        # the release and the aarch64 job, which are unaffected.
         run: |
           for f in fuzz/*.fcyr; do
             [ -f "$f" ] || continue
             name=$(basename "$f" .fcyr)
             echo "::group::$name"
-            CYRIUS_DCE=1 cyrius build "$f" "build/$name"
+            CYRIUS_DCE=0 cyrius build "$f" "build/$name"
             timeout 10 "build/$name" 1000 || { echo "FUZZ CRASH: $name"; exit 1; }
             echo "  $name: ok"
             echo "::endgroup::"
@@ -180,7 +185,7 @@ jobs:
         run: |
           for b in benches/*.bcyr; do
             [ -f "$b" ] || continue
-            CYRIUS_DCE=1 cyrius build "$b" "build/$(basename "$b" .bcyr)"
+            CYRIUS_DCE=0 cyrius build "$b" "build/$(basename "$b" .bcyr)"
           done
 
       - name: Bench (timing non-fatal)
@@ -188,7 +193,7 @@ jobs:
           for b in benches/*.bcyr; do
             [ -f "$b" ] || continue
             echo "::group::$b"
-            CYRIUS_DCE=1 cyrius bench "$b" || true
+            CYRIUS_DCE=0 cyrius bench "$b" || true
             echo "::endgroup::"
           done | tee bench-results.txt
           # Row names key the CSV trail and bench-latest.md, so a duplicate

@@ -14,6 +14,10 @@
 - [x] RBJ biquads — `biquad_design` (nine kinds), `biquad_response`, `biquad_process` in TDF-II (2026-10-31, 2.7.0)
 - [x] FFT — radix-2 `fft` / `ifft` with caller-owned twiddles, `rfft` / `irfft`, `stft_frame`, magnitude / power spectra, `bin_frequency` (2026-10-31, 2.8.0)
 
+## Evaluator
+
+- [x] Correctly rounded functions, the same bits on every target; `Evaluator_eval_exact`; `eval_err_at` / `eval_err_name`; refused allocations reported (2026-12-23, 2.9.0)
+
 ## Audio Unit Conversions
 
 - [x] BPM ↔ Hz via UnitRegistry (2026-04-14) — `registry.convert(120, "bpm", "Hz")`

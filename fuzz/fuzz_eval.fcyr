@@ -17,6 +17,12 @@
 #     execution reached any function but four).
 #   - Whitespace idempotence: " 2 + 3 " == "2+3".
 #   - Commutativity: a + b == b + a, a * b == b * a (on valid expressions).
+#   - eval_err_at is -1 for no error and inside the text for every other; after a
+#     failure the result is 0, and after an exact one too (2.9.0).
+#   - Evaluator_eval_exact (2.9.0) of a/b + c/d is the one division of the
+#     integers (ad + cb)/(bd); on texts from a small grammar it fails in form
+#     exactly when Evaluator_eval does, gives the same bits twice, and twice a
+#     text is twice its value.
 #   - Literals at, just above, just below and truncated from a midpoint between
 #     two doubles parse to the correct neighbour, ties to even (2.4.11; the
 #     oracle is the harness's own big integer, see _fz_literal_midpoint).
@@ -616,6 +622,129 @@ fn _fz_literal_midpoint(e) {
     return 0;
 }
 
+# The last evaluation's place, for a text of `len` bytes.
+fn _fz_check_place(e, len) {
+    var at = eval_err_at(e);
+    if (eval_err(e) == ABACO_ERR_NONE) {
+        if (at != 0 - 1 || eval_err_name(e) != 0) { _fz_fail("a good evaluation has an error's place"); }
+        return 0;
+    }
+    if (at < 0 || at > len) {
+        # the rounding of an exact result is the one failure without a place
+        if (eval_err(e) != ABACO_ERR_UNDECIDED || at != 0 - 1) { _fz_fail("an error's place is outside the text"); }
+    }
+    return 0;
+}
+
+fn _fz_put(buf, pos, s) {
+    var n = strlen(s);
+    memcpy(buf + pos, s, n);
+    return pos + n;
+}
+
+# Appends a random text of the evaluator's grammar at buf + pos, and returns its
+# end. One in about sixty names is unknown.
+fn _fz_grammar(buf, pos, depth) {
+    var k = _fz_u(12);
+    if (depth == 0 || k < 3) {
+        k = _fz_u(9);
+        if (k == 0) { return _fz_put(buf, pos, "pi"); }
+        if (k == 1) { return _fz_put(buf, pos, "0.1"); }
+        if (k == 2) { return _fz_put(buf, pos, "2.5e-3"); }
+        if (k == 3 && _fz_u(8) == 0) { return _fz_put(buf, pos, "nosuch"); }
+        return pos + fmt_int_buf(_fz_u(40), buf + pos);
+    }
+    if (k < 9) {
+        store8(buf + pos, 40);
+        pos = _fz_grammar(buf, pos + 1, depth - 1);
+        store8(buf + pos, load8("+-*/%^" + _fz_u(6)));
+        pos = _fz_grammar(buf, pos + 1, depth - 1);
+        store8(buf + pos, 41);
+        return pos + 1;
+    }
+    if (k == 9) {
+        store8(buf + pos, 45);
+        return _fz_grammar(buf, pos + 1, depth - 1);
+    }
+    if (k == 10) {
+        pos = _fz_put(buf, pos, "atan2(");
+        pos = _fz_grammar(buf, pos, depth - 1);
+        store8(buf + pos, 44);
+        pos = _fz_grammar(buf, pos + 1, depth - 1);
+        store8(buf + pos, 41);
+        return pos + 1;
+    }
+    var f: i64[14];
+    f[0] = "sqrt("; f[1] = "sin("; f[2] = "ln("; f[3] = "exp("; f[4] = "floor("; f[5] = "tanh("; f[6] = "asinh(";
+    f[7] = "tan("; f[8] = "round("; f[9] = "deg("; f[10] = "abs("; f[11] = "isqrt("; f[12] = "atan("; f[13] = "log10(";
+    pos = _fz_put(buf, pos, f[_fz_u(14)]);
+    pos = _fz_grammar(buf, pos, depth - 1);
+    store8(buf + pos, 41);
+    return pos + 1;
+}
+
+fn _fz_is_form(err) {
+    if (err == ABACO_ERR_UNKNOWN_FN || err == ABACO_ERR_UNKNOWN_VAR || err == ABACO_ERR_ARITY) { return 1; }
+    return err == ABACO_ERR_PARSE || err == ABACO_ERR_INVALID;
+}
+
+fn _fz_exact(e) {
+    # a/b + c/d or a/b - c/d, by one division of integers below 2^53
+    var a = _fz_u(1000000);
+    var b = _fz_u(9999) + 1;
+    var c = _fz_u(1000000);
+    var d = _fz_u(9999) + 1;
+    var minus = _fz_u(2);
+    var buf: i64[512];
+    var pos = fmt_int_buf(a, &buf);
+    store8(&buf + pos, 47);
+    pos = pos + 1;
+    pos = pos + fmt_int_buf(b, &buf + pos);
+    store8(&buf + pos, 43 + 2 * minus);
+    pos = pos + 1;
+    pos = pos + fmt_int_buf(c, &buf + pos);
+    store8(&buf + pos, 47);
+    pos = pos + 1;
+    pos = pos + fmt_int_buf(d, &buf + pos);
+    store8(&buf + pos, 0);
+    var sum = a * d + c * b;
+    if (minus == 1) { sum = a * d - c * b; }
+    var r = Evaluator_eval_exact(e, &buf);
+    if (eval_err(e) != ABACO_ERR_NONE) { _fz_fail("exact a/b + c/d failed"); }
+    if (f64_eq(r, f64_div(f64_from(sum), f64_from(b * d))) == 0) { _fz_fail("exact a/b + c/d is not the nearest f64"); }
+
+    # a text from the grammar, by both evaluators; at most 4 levels, so inside buf
+    store8(&buf, 50);
+    store8(&buf + 1, 42);
+    store8(&buf + 2, 40);
+    pos = _fz_grammar(&buf, 3, 1 + _fz_u(4));
+    store8(&buf + pos, 0);
+    var text = &buf + 3;
+    Evaluator_eval(e, text);
+    var plain = eval_err(e);
+    _fz_check_place(e, pos - 3);
+    r = Evaluator_eval_exact(e, text);
+    var err = eval_err(e);
+    _fz_check_place(e, pos - 3);
+    if (_fz_is_form(err) == 1 && plain == ABACO_ERR_NONE) {
+        _fz_fail("only the exact evaluation refuses a text's form");
+    }
+    if (_fz_is_form(plain) == 1 && err == ABACO_ERR_NONE) {
+        _fz_fail("only the exact evaluation accepts a text's form");
+    }
+    if (err != ABACO_ERR_NONE && r != 0) { _fz_fail("a failed exact evaluation has a value"); }
+    if (Evaluator_eval_exact(e, text) != r || eval_err(e) != err) { _fz_fail("an exact evaluation gives two answers"); }
+    # 2*(text): exactly twice the value, for a result that is normal both times
+    store8(&buf + pos, 41);
+    store8(&buf + pos + 1, 0);
+    var twice = Evaluator_eval_exact(e, &buf);
+    var ex = (r >> 52) & 2047;
+    if (err == ABACO_ERR_NONE && eval_err(e) == ABACO_ERR_NONE && ex > 0 && ex < 2046) {
+        if (f64_eq(twice, f64_mul(r, f64_from(2))) == 0) { _fz_fail("exact 2*(x) is not twice x"); }
+    }
+    return 0;
+}
+
 # 1 when s holds a byte outside the evaluator's grammar.
 fn _fz_has_foreign(s) {
     var i = 0;
@@ -667,6 +796,7 @@ fn main() {
         # Must not crash.
         var fr = Evaluator_eval(ev, s);
         var ferr = eval_err(ev);
+        _fz_check_place(ev, strlen(s));
         if (_fz_has_foreign(s) == 1 && ferr == ABACO_ERR_NONE) {
             _fz_fail("an expression with a byte outside the grammar evaluated cleanly");
         }
@@ -689,6 +819,7 @@ fn main() {
         if (iter % 4 == 0) { _fz_pathological(_fz_u(5), ev); }
         if (iter % 4 == 1) { _fz_call_shape(ev); }
         _fz_literal_midpoint(ev);
+        _fz_exact(ev);
 
         # Whitespace idempotence + commutativity on synthesized valid exprs.
         # a in [1..1000), b in [1..1000).

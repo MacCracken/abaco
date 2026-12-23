@@ -47,6 +47,37 @@ fn _bench_eval_mean8() { Evaluator_eval(_ev, "mean(1, 2, 3, 4, 5, 6, 7, 8)"); re
 fn _bench_eval_stddev8() { Evaluator_eval(_ev, "stddev(1, 2, 3, 4, 5, 6, 7, 8)"); return 0; }
 fn _bench_eval_mean_ovf() { Evaluator_eval(_ev, "mean(1.7e308, 1.7e308, 0-1.7e308, 0-1.7e308, 1e-310)"); return 0; }
 fn _bench_eval_fact170() { Evaluator_eval(_ev, "170!"); return 0; }
+# 2.9.0: the correctly rounded functions of one f64. The hyperbolics but
+# tanh have no such function in ganita and go through src/real.cyr.
+fn _bench_eval_exp() { Evaluator_eval(_ev, "exp(1.3)"); return 0; }
+fn _bench_eval_ln() { Evaluator_eval(_ev, "ln(7.7)"); return 0; }
+fn _bench_eval_log10() { Evaluator_eval(_ev, "log10(7.7)"); return 0; }
+fn _bench_eval_powf() { Evaluator_eval(_ev, "2.5^1.7"); return 0; }
+fn _bench_eval_asin() { Evaluator_eval(_ev, "asin(0.3)"); return 0; }
+fn _bench_eval_atan() { Evaluator_eval(_ev, "atan(0.7)"); return 0; }
+fn _bench_eval_atan2() { Evaluator_eval(_ev, "atan2(1, 3)"); return 0; }
+fn _bench_eval_sinh() { Evaluator_eval(_ev, "sinh(1.3)"); return 0; }
+fn _bench_eval_tanh() { Evaluator_eval(_ev, "tanh(0.7)"); return 0; }
+fn _bench_eval_asinh() { Evaluator_eval(_ev, "asinh(1.3)"); return 0; }
+fn _bench_eval_acosh() { Evaluator_eval(_ev, "acosh(2.3)"); return 0; }
+fn _bench_eval_atanh() { Evaluator_eval(_ev, "atanh(0.3)"); return 0; }
+fn _bench_eval_deg() { Evaluator_eval(_ev, "deg(1.3)"); return 0; }
+fn _bench_eval_rad() { Evaluator_eval(_ev, "rad(77)"); return 0; }
+# 2.9.0: Evaluator_eval_exact. `zero` and `floor` need the last pass: only there
+# is a sign or an integer that no precision shows taken for what it looks like.
+fn _bench_exact_literal() { Evaluator_eval_exact(_ev, "1.602176634e-19"); return 0; }
+fn _bench_exact_add() { Evaluator_eval_exact(_ev, "0.1 + 0.2"); return 0; }
+fn _bench_exact_mixed() { Evaluator_eval_exact(_ev, "2 + 3 * 4 / 7"); return 0; }
+fn _bench_exact_sqrt() { Evaluator_eval_exact(_ev, "sqrt(2)"); return 0; }
+fn _bench_exact_sin() { Evaluator_eval_exact(_ev, "sin(1.3)"); return 0; }
+fn _bench_exact_trig() { Evaluator_eval_exact(_ev, "sin(pi / 4) * cos(pi / 4)"); return 0; }
+fn _bench_exact_zero() { Evaluator_eval_exact(_ev, "sin(pi)"); return 0; }
+fn _bench_exact_floor() { Evaluator_eval_exact(_ev, "floor(4 * atan(1) / pi)"); return 0; }
+fn _bench_exact_fractions() {
+    Evaluator_eval_exact(_ev, "1/999983+1/999979+1/999961+1/999959+1/999953+1/999931");
+    return 0;
+}
+fn _bench_exact_long_add() { Evaluator_eval_exact(_ev, "1+2+3+4+5+6+7+8+9+10"); return 0; }
 # The NL front end and a history push at capacity, the case that copied the
 # whole history on every push through 2.4.8 (CHANGELOG 2.4.9).
 fn _bench_nl_parse_convert() { nl_parse("convert 5 MW to kW"); return 0; }
@@ -218,6 +249,104 @@ fn main() {
 
     b = bench_new("long_addition");
     bench_run(b, &_bench_eval_long_add, BENCH_ITERS);
+    bench_report(b);
+
+    println("--- eval_transcendental ---");
+    b = bench_new("eval_exp");
+    bench_run(b, &_bench_eval_exp, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_ln");
+    bench_run(b, &_bench_eval_ln, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_log10");
+    bench_run(b, &_bench_eval_log10, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_powf");
+    bench_run(b, &_bench_eval_powf, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_asin");
+    bench_run(b, &_bench_eval_asin, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_atan");
+    bench_run(b, &_bench_eval_atan, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_atan2");
+    bench_run(b, &_bench_eval_atan2, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_sinh");
+    bench_run(b, &_bench_eval_sinh, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_tanh");
+    bench_run(b, &_bench_eval_tanh, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_asinh");
+    bench_run(b, &_bench_eval_asinh, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_acosh");
+    bench_run(b, &_bench_eval_acosh, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_atanh");
+    bench_run(b, &_bench_eval_atanh, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_deg");
+    bench_run(b, &_bench_eval_deg, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_rad");
+    bench_run(b, &_bench_eval_rad, BENCH_ITERS);
+    bench_report(b);
+
+    println("--- eval_exact ---");
+    b = bench_new("exact_literal");
+    bench_run(b, &_bench_exact_literal, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_add");
+    bench_run(b, &_bench_exact_add, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_mixed");
+    bench_run(b, &_bench_exact_mixed, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_sqrt");
+    bench_run(b, &_bench_exact_sqrt, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_sin");
+    bench_run(b, &_bench_exact_sin, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_trig");
+    bench_run(b, &_bench_exact_trig, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_zero");
+    bench_run(b, &_bench_exact_zero, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_floor");
+    bench_run(b, &_bench_exact_floor, 200);
+    bench_report(b);
+
+    b = bench_new("exact_fractions");
+    bench_run(b, &_bench_exact_fractions, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("exact_long_add");
+    bench_run(b, &_bench_exact_long_add, BENCH_ITERS);
     bench_report(b);
 
     println("--- eval_scientific ---");

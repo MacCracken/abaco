@@ -10,7 +10,7 @@
 > against an oracle that does not call the code under test, and has a bench row
 > before and after.
 
-## 2.9.0 — evaluator: functions
+## 2.10.0 — evaluator: functions
 
 - [ ] **Γ, ln Γ, erf, erfc.** None is in ganita. Port fdlibm 5.3's
       `e_lgamma_r.c` and `s_erf.c` into ganita, as `tan` went; abaco exposes
@@ -31,7 +31,7 @@
       when a sign follows it, so `7 % -3` is 7 % − 3 = −2.93. `mod(7, -3)` is
       −2, unambiguously. The README documents the `%` rule.
 
-## 2.10.0 — evaluator: literals and operators
+## 2.11.0 — evaluator: literals and operators
 
 - [ ] **Integer literals** in base 16, 8 and 2 (`0x1F`, `0o17`, `0b1011`),
       and `_` digit separators (`1_000_000`). Exact up to 2^53, and
@@ -46,7 +46,7 @@
 - [ ] **Fuzz**: `fuzz_eval`'s grammar gains every new token, and asserts
       that precedence matches a reference parser written in the harness.
 
-## 2.11.0 — evaluator: user-defined functions
+## 2.12.0 — evaluator: user-defined functions
 
 - [ ] **`Evaluator_define(e, "f(x, y) = x^2 + y")`** stores the token span
       and parameter names on the evaluator, and `f(3, 4)` then calls it like
@@ -57,7 +57,7 @@
 - [ ] **Fuzz**: random definitions and calls. A self-recursive definition
       ends in a depth error, never a stack overflow.
 
-## 2.12.0 — units: SI prefixes and new quantities
+## 2.13.0 — units: SI prefixes and new quantities
 
 - [ ] **Any SI prefix on any SI unit**, from quecto to quetta (2022 SI),
       parsed as prefix + registered symbol only when the whole string is not
@@ -77,7 +77,7 @@
 - [ ] **Fuzz**: `fuzz_units` composes random prefix + symbol strings and
       checks the factor against 10^k exactly.
 
-## 2.13.0 — units: dimensional analysis
+## 2.14.0 — units: dimensional analysis
 
 - [ ] **A unit as a factor plus an exponent vector** over the seven SI base
       dimensions. Compound units then parse and convert: `km/h`, `N·m` /
@@ -89,13 +89,16 @@
       `60 mi/h to m/s`. Evaluator values carry dimensions, and `+` / `-` on
       unequal dimensions is an error.
 
-## 2.14.0 — currency fetch
+## 2.15.0 — currency fetch
 
 - [ ] **`abaco_tls_init()` from any thread, and a fetch that warms on first
       use.** sigil 3.13.6 made every lazy init race-free, and
       `tls_init_main()` is safe from any thread, so the main-thread rule no
       longer guards a crash. It needs a cold-process test of concurrent first
       fetches with no init. The libssl refusal stays.
+- [ ] **A name lookup inside the deadline.** `net_resolve_ipv4_ms` (Cyrius
+      6.7.22) takes one. Today the lookup counts against the fetch's 30 s but
+      cannot be cut short, and gives up after ~32 s.
 - [ ] **IPv6 hosts**: today `_ccy_https_split` refuses `[`, and
       `net_resolve_ipv4` is IPv4-only.
 - [ ] **TLS 1.2-only servers**: offer 1.3, then fall back to 1.2. Today
@@ -103,19 +106,17 @@
 
 ## Upstream asks
 
-- **lib/net.cyr: a name lookup that takes a deadline.** `net_resolve_ipv4`
-  gives up only after 2 tries of up to 8 replies, 2 s each (~32 s). From 2.6.0
-  abaco's HTTPS deadline counts the lookup, but cannot cut it short.
+- **ganita: correctly rounded `sinh`, `cosh`, `asinh`, `acosh` and `atanh`.** The
+  first, second, third and fifth are filed there (2026-12-18). abaco computes all
+  five through `src/real.cyr` at 20–35 µs a call; when ganita ships them,
+  `_eval_hyper` goes.
 - **ganita: `ldexp` / `frexp` (or `scalbn` / `ilogb`).** abaco carries two
   private copies of exact power-of-two scaling and exponent extraction:
   `_pow_scale` / `_frexp1` in `eval` (mean, stddev, literals) and
   `_win_ldexp` / `_win_max_exp` in `dsp` (window metrics, 2.8.0). When ganita
   ships them, abaco switches and drops both.
-
-**bayan.** Filed in bayan's `docs/development/issues/`. When a Cyrius release
-ships one, abaco re-measures:
-- `bayan_u64_powmod` shifts its exponent with a call on every bit, ~28 %
-  slower since bayan 1.5.10;
-- a `bayan_u64_mulmod_reduced` fast path would recover Miller–Rabin's 1.53×;
-- a way to include bayan's JSON and u128 without its ~318 KB of Unicode
-  tables.
+- **cyrius: DCE refuses x86_64 programs with a live function after a dead jump
+  table** (cyrius issue 2026-12-23, since 6.7.20). When it is fixed, the fuzz and
+  bench steps in CI go back to `CYRIUS_DCE=1`.
+- **bayan: a `bayan_u64_mulmod_reduced` fast path**, filed there. Measure
+  Miller–Rabin again first: 6.7.24 already made it three times as fast.

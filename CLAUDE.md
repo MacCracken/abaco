@@ -144,7 +144,9 @@ lives in the modules under `[lib]` and is shipped as `dist/abaco.cyr`:
 
 - **Toolchain pin** lives only in `cyrius.cyml [package].cyrius`; CI and release
   read it via `install.sh`. No `.cyrius-toolchain` file, no version strings in YAML.
-- Every `cyrius build` in CI / release runs with `CYRIUS_DCE=1`.
+- Every `cyrius build` in CI / release runs with `CYRIUS_DCE=1`, except the x86_64
+  fuzz and bench builds while the toolchain's DCE refuses them (the comment on the
+  Fuzz step in `ci.yml` names the cyrius issue).
 - CI gates: `fmt --check`, `lint`, `vet`, smoke build + ELF check,
   `dist/abaco.{cyr,deps}` freshness (`distlib --check`), full `.tcyr` suite, fuzz
   smoke, bench (non-fatal), security scan, docs.

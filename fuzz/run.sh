@@ -18,7 +18,8 @@ mkdir -p build
 for f in fuzz/*.fcyr; do
     name=$(basename "$f" .fcyr)
     echo "=== $name ($ITERS iters) ==="
-    CYRIUS_DCE=1 "$CYRIUS" build "$f" "build/$name" 2>&1 | tail -2
+    # Without DCE, as in CI: ci.yml's Fuzz step says why.
+    CYRIUS_DCE=0 "$CYRIUS" build "$f" "build/$name" 2>&1 | tail -2
     timeout "$FUZZ_TIMEOUT" "./build/$name" "$ITERS"
 done
 

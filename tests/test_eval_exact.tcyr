@@ -1,0 +1,526 @@
+# abaco exact evaluation tests: Evaluator_eval_exact
+#
+# The expected bits are the f64 nearest to each text's exact value, worked out
+# with Python integers and MPFR 4.2 at 12000 bits by a parser of its own; none
+# came from this code. The rows compare bits, and on every target the same ones:
+# src/real.cyr is integer arithmetic throughout.
+
+include "lib/syscalls.cyr"
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/tagged.cyr"
+include "lib/hashmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/assert.cyr"
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+include "src/eval.cyr"
+
+fn exact(e, text, want, code) {
+    var got = Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), code, text);
+    assert_eq(got, want, text);
+    return 0;
+}
+
+fn value(e, text, want) {
+    exact(e, text, want, ABACO_ERR_NONE);
+    assert_eq(eval_err_at(e), 0 - 1, text);
+    return 0;
+}
+
+fn fails(e, text, code, at) {
+    exact(e, text, 0, code);
+    assert_eq(eval_err_at(e), at, text);
+    return 0;
+}
+
+# x is an f64 and stands for that f64: the one next to 0.1, not 0.1.
+fn evaluator() {
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "x", f64_div(f64_from(1), f64_from(10)));
+    Evaluator_set_variable(e, "y", f64_neg(f64_from(3)));
+    Evaluator_set_variable(e, "inf", 0x7FF0000000000000);
+    Evaluator_set_variable(e, "nan", 0x7FF8000000000000);
+    return e;
+}
+
+# Cancellation, ties, identities and the range's ends.
+fn test_values() {
+    var e = evaluator();
+    value(e, "0.1+0.2", 0x3FD3333333333333);
+    value(e, "0.1+0.2-0.3", 0);
+    value(e, "0.1*3", 0x3FD3333333333333);
+    value(e, "4.35*100", 0x407B300000000000);
+    value(e, "1.005*1000", 0x408F680000000000);
+    value(e, "1e16+1-1e16", 0x3FF0000000000000);
+    value(e, "0.1+0.2+0.3-0.6", 0);
+    value(e, "2^0.5*2^0.5", 0x4000000000000000);
+    value(e, "sin(pi)", 0);
+    value(e, "cos(pi/2)", 0);
+    value(e, "sin(pi/6)", 0x3FE0000000000000);
+    value(e, "cos(pi/3)", 0x3FE0000000000000);
+    value(e, "tan(pi/4)", 0x3FF0000000000000);
+    value(e, "tan(pi)", 0);
+    value(e, "sin(1e22*pi)", 0);
+    value(e, "sqrt(2)^2", 0x4000000000000000);
+    value(e, "sqrt(3)^2-3", 0);
+    value(e, "(1+sqrt(5))/2*((1-sqrt(5))/2)", 0xBFF0000000000000);
+    value(e, "exp(ln(3))", 0x4008000000000000);
+    value(e, "ln(exp(2))", 0x4000000000000000);
+    value(e, "log10(1e300)", 0x4072C00000000000);
+    value(e, "log2(2^0.5)*2", 0x3FF0000000000000);
+    value(e, "log(1000)", 0x4008000000000000);
+    value(e, "ln(e)", 0x3FF0000000000000);
+    value(e, "e^(pi*0)", 0x3FF0000000000000);
+    value(e, "exp(710)/exp(700)", 0x40D5829DCF950560);
+    value(e, "sinh(ln(2))", 0x3FE8000000000000);
+    value(e, "cosh(ln(2))", 0x3FF4000000000000);
+    value(e, "tanh(ln(3)/2)", 0x3FE0000000000000);
+    value(e, "asinh(3/4)-ln(2)", 0);
+    value(e, "acosh(5/4)-ln(2)", 0);
+    value(e, "atanh(0.5)*2-ln(3)", 0);
+    value(e, "asin(1)*2-pi", 0);
+    value(e, "acos(0-1)-pi", 0);
+    value(e, "atan(1)*4-pi", 0);
+    value(e, "atan2(1,0-1)*4/3-pi", 0);
+    value(e, "deg(pi)", 0x4066800000000000);
+    value(e, "rad(180)-pi", 0);
+    value(e, "5.5%0.1", 0);
+    value(e, "-5.5%0.2", 0x3FB999999999999A);
+    value(e, "5.5%-0.2", 0xBFC28F5C28F5C28F);
+    value(e, "0-7%3", 0xBFF0000000000000);
+    value(e, "50%", 0x3FE0000000000000);
+    value(e, "200*50%", 0x4059000000000000);
+    value(e, "1e308*10/100", 0x7FAC7B1F3CAC7433);
+    value(e, "1e-320*1e-10*1e20", 0x000012688B70E62B);
+    value(e, "1e400/1e399", 0x4024000000000000);
+    fails(e, "0.5!+1", ABACO_ERR_MATH, 3);
+    value(e, "factorial(sqrt(3)^2)", 0x4018000000000000);
+    value(e, "3!!", 0x4086800000000000);
+    value(e, "170!/169!", 0x4065400000000000);
+    value(e, "floor(4*atan(1)/pi)", 0x3FF0000000000000);
+    value(e, "ceil(sqrt(2)^2)", 0x4000000000000000);
+    value(e, "round(0.5-2^-60)", 0);
+    value(e, "round(0.5)", 0x3FF0000000000000);
+    value(e, "round(0-2.5)", 0xC008000000000000);
+    value(e, "trunc(0-2.7)", 0xC000000000000000);
+    value(e, "fract(0-2.75)", 0x3FD0000000000000);
+    value(e, "floor(0-0.1)", 0xBFF0000000000000);
+    value(e, "sign(sqrt(2)^2-2)", 0);
+    value(e, "abs(sin(0-pi/2))", 0x3FF0000000000000);
+    value(e, "mean(0.1,0.2,0.3)*3", 0x3FE3333333333333);
+    value(e, "avg(1,2)", 0x3FF8000000000000);
+    value(e, "median(3,1,2)", 0x4000000000000000);
+    value(e, "median(4,1,sqrt(2),2)", 0x3FFB504F333F9DE6);
+    value(e, "stddev(1,2,3,4)", 0x3FF1E3779B97F4A8);
+    value(e, "stddev(0.1,0.1,0.1)", 0);
+    value(e, "min(sqrt(2),1.4142135623730951)", 0x3FF6A09E667F3BCD);
+    value(e, "max(sqrt(2),1.4142135623730951)", 0x3FF6A09E667F3BCD);
+    value(e, "x+x+x", 0x3FD3333333333334);
+    value(e, "x*10", 0x3FF0000000000000);
+    value(e, "x-0.1", 0x3C5999999999999A);
+    value(e, "y^3", 0xC03B000000000000);
+    value(e, "y%2", 0x3FF0000000000000);
+    value(e, "gcd(2^62,6)", 0x4000000000000000);
+    value(e, "lcm(12,18)", 0x4042000000000000);
+    value(e, "binomial(60,30)", 0x437A42902A5AF0BF);
+    value(e, "isprime(2^61-1)", 0x3FF0000000000000);
+    value(e, "isprime(2^64+13)", 0x3FF0000000000000);
+    value(e, "isprime(18446744073709551557)", 0x3FF0000000000000);
+    value(e, "isprime(18446744073709551559)", 0);
+    value(e, "isprime(3317044064679887385961783)", 0x3FF0000000000000);
+    value(e, "isprime(1e30)", 0);
+    value(e, "isprime(2.5)", 0);
+    value(e, "nextprime(10^15)", 0x430C6BF526340128);
+    value(e, "modpow(3,200,10^9+7)", 0x41A04019AA000000);
+    value(e, "fib(92)", 0x43DA28F763987B34);
+    value(e, "(0-8)^(1/3)", 0x7FF8000000000000);
+    value(e, "(0-2)^3", 0xC020000000000000);
+    value(e, "(0-2)^-3", 0xBFC0000000000000);
+    value(e, "0^0", 0x3FF0000000000000);
+    value(e, "0^2", 0);
+    value(e, "2^-1074", 0x0000000000000001);
+    value(e, "2^-1075", 0);
+    value(e, "3*2^-1076", 0x0000000000000001);
+    value(e, "2^1024-2^970", 0x7FF0000000000000);
+    value(e, "2^1024-2^969", 0x7FF0000000000000);
+    value(e, "1+2^-53", 0x3FF0000000000000);
+    value(e, "1+2^-53+2^-1000", 0x3FF0000000000001);
+    value(e, "1+3*2^-53", 0x3FF0000000000002);
+    value(e, "9007199254740993", 0x4340000000000000);
+    value(e, "9007199254740992.9999999999999999999999", 0x4340000000000000);
+    value(e, "2.2250738585072011e-308", 0x000FFFFFFFFFFFFF);
+    value(e, "4.9406564584124654e-324", 0x0000000000000001);
+    value(e, "2.4703282292062327e-324", 0);
+    value(e, "2.4703282292062328e-324", 0x0000000000000001);
+    value(e, "1e23", 0x44B52D02C7E14AF6);
+    value(e, "(1/3)*3-1", 0);
+    value(e, "1/3+1/3+1/3", 0x3FF0000000000000);
+    value(e, "1e-400*1e400", 0x3FF0000000000000);
+    value(e, "2(3)(4)", 0x4038000000000000);
+    value(e, "2pi-tau", 0);
+    value(e, ".5+5.", 0x4016000000000000);
+    return 0;
+}
+
+# What is no real number is what Evaluator_eval gives, without a sign on zero.
+fn test_infinities_and_nans() {
+    var e = evaluator();
+    value(e, "1/ln(0)", 0);
+    value(e, "sqrt(0-1)", 0x7FF8000000000000);
+    value(e, "ln(0)", 0xFFF0000000000000);
+    value(e, "ln(0-1)", 0x7FF8000000000000);
+    value(e, "0^(0-1)", 0x7FF0000000000000);
+    value(e, "atanh(1)", 0x7FF0000000000000);
+    value(e, "atanh(0-1)", 0xFFF0000000000000);
+    value(e, "asin(2)", 0x7FF8000000000000);
+    value(e, "acosh(0.5)", 0x7FF8000000000000);
+    value(e, "tan(pi/2)", 0x7FF0000000000000);
+    value(e, "tan(0-pi/2)", 0xFFF0000000000000);
+    value(e, "tan(3*pi/2)", 0xFFF0000000000000);
+    value(e, "1e308*10", 0x7FF0000000000000);
+    value(e, "0-1e308*10", 0xFFF0000000000000);
+    value(e, "exp(1000)", 0x7FF0000000000000);
+    value(e, "exp(0-1000)", 0);
+    value(e, "0-exp(0-1000)", 0);
+    value(e, "inf-inf", 0x7FF8000000000000);
+    value(e, "inf+1", 0x7FF0000000000000);
+    value(e, "0*inf", 0x7FF8000000000000);
+    value(e, "5/inf", 0);
+    value(e, "inf/5", 0x7FF0000000000000);
+    value(e, "inf/(0-2)", 0xFFF0000000000000);
+    value(e, "7%inf", 0x401C000000000000);
+    value(e, "(0-7)%inf", 0x7FF0000000000000);
+    value(e, "inf%7", 0x7FF8000000000000);
+    value(e, "2^inf", 0x7FF0000000000000);
+    value(e, "0.5^inf", 0);
+    value(e, "1^inf", 0x3FF0000000000000);
+    value(e, "(0-1)^inf", 0x3FF0000000000000);
+    value(e, "inf^0", 0x3FF0000000000000);
+    value(e, "inf^(0-1)", 0);
+    value(e, "(0-inf)^3", 0xFFF0000000000000);
+    value(e, "(0-inf)^2", 0x7FF0000000000000);
+    value(e, "(0-inf)^0.5", 0x7FF0000000000000);
+    value(e, "nan^0", 0x3FF0000000000000);
+    value(e, "nan+1", 0x7FF8000000000000);
+    value(e, "0*nan", 0x7FF8000000000000);
+    value(e, "atan(inf)", 0x3FF921FB54442D18);
+    value(e, "atan(0-inf)", 0xBFF921FB54442D18);
+    value(e, "atan2(1,inf)", 0);
+    value(e, "atan2(1,0-inf)", 0x400921FB54442D18);
+    value(e, "atan2(0-1,0-inf)", 0xC00921FB54442D18);
+    value(e, "atan2(inf,1)", 0x3FF921FB54442D18);
+    value(e, "atan2(inf,inf)", 0x3FE921FB54442D18);
+    value(e, "atan2(0-inf,0-inf)", 0xC002D97C7F3321D2);
+    value(e, "tanh(inf)", 0x3FF0000000000000);
+    value(e, "tanh(0-inf)", 0xBFF0000000000000);
+    value(e, "exp(0-inf)", 0);
+    value(e, "sin(inf)", 0x7FF8000000000000);
+    value(e, "sqrt(inf)", 0x7FF0000000000000);
+    value(e, "min(inf,x)", 0x3FB999999999999A);
+    value(e, "max(x,0-inf)", 0x3FB999999999999A);
+    value(e, "max(nan,3)", 0x7FF8000000000000);
+    value(e, "median(inf,1,2,3)", 0x4004000000000000);
+    value(e, "median(0-inf,x,2)", 0x3FB999999999999A);
+    value(e, "median(0-inf,inf)", 0x7FF8000000000000);
+    value(e, "mean(inf,1)", 0x7FF0000000000000);
+    value(e, "stddev(inf,1)", 0x7FF8000000000000);
+    value(e, "sign(0-inf)", 0xBFF0000000000000);
+    value(e, "isprime(inf)", 0);
+    return 0;
+}
+
+# Evaluator_eval's codes and places, but for what only the exact value shows.
+fn test_errors() {
+    var e = evaluator();
+    fails(e, "   ", ABACO_ERR_INVALID, 3);
+    fails(e, "1/0", ABACO_ERR_DIV_ZERO, 1);
+    fails(e, "1/(0.1+0.2-0.3)", ABACO_ERR_DIV_ZERO, 1);
+    fails(e, "1+5%(sqrt(2)^2-2)", ABACO_ERR_DIV_ZERO, 3);
+    fails(e, "2*foo(1)", ABACO_ERR_UNKNOWN_FN, 2);
+    fails(e, "2*foo", ABACO_ERR_UNKNOWN_VAR, 2);
+    fails(e, "sin(1,2)", ABACO_ERR_ARITY, 0);
+    fails(e, "1+max(1)", ABACO_ERR_ARITY, 2);
+    fails(e, "mean()", ABACO_ERR_ARITY, 0);
+    fails(e, "2+factorial(171)", ABACO_ERR_MATH, 2);
+    fails(e, "2+(0-1)!", ABACO_ERR_MATH, 7);
+    fails(e, "3+0.5!", ABACO_ERR_MATH, 5);
+    fails(e, "gcd(inf,3)", ABACO_ERR_MATH, 0);
+    fails(e, "1+gcd(0.5,3)", ABACO_ERR_MATH, 2);
+    fails(e, "lcm(2^62,3)", ABACO_ERR_MATH, 0);
+    fails(e, "sigma(2^63)", ABACO_ERR_MATH, 0);
+    fails(e, "fib(93)", ABACO_ERR_MATH, 0);
+    fails(e, "modpow(2,3,0)", ABACO_ERR_MATH, 0);
+    fails(e, "binomial(10,exp(50))", ABACO_ERR_MATH, 0);
+    fails(e, "2+", ABACO_ERR_INVALID, 2);
+    fails(e, "2*(3", ABACO_ERR_PARSE, 4);
+    fails(e, "(1+2))", ABACO_ERR_PARSE, 5);
+    fails(e, "1..2", ABACO_ERR_PARSE, 2);
+    fails(e, "3 $ 4", ABACO_ERR_PARSE, 2);
+    fails(e, "\xC3\xA9+1", ABACO_ERR_PARSE, 0);
+    fails(e, "1+\xC3\xA9", ABACO_ERR_PARSE, 2);
+    fails(e, "2^", ABACO_ERR_INVALID, 2);
+    fails(e, "max(1,", ABACO_ERR_INVALID, 6);
+    fails(e, ",1", ABACO_ERR_PARSE, 0);
+    fails(e, "1+2)", ABACO_ERR_PARSE, 3);
+    return 0;
+}
+
+# From a random grammar, the ones near a midpoint and the integer functions.
+fn test_random() {
+    var e = evaluator();
+    value(e, "ln(6.234105364530477e-185)", 0xC07A825F0E6E22C2);
+    value(e, "acosh(1+2.4486961609483193e-07)", 0x3F46EE76793AC16D);
+    value(e, "exp(-1.485953952237584e-14)", 0x3FEFFFFFFFFFFF7A);
+    value(e, "abs(5544.57898337619)", 0x40B5A894384129AA);
+    value(e, "sinh(1.4267546261195495e-13)", 0x3D44146CDF4886EA);
+    value(e, "log(4.0177578243809227e+117)", 0x405D66A7AB7B54D0);
+    value(e, "log(1+0.0007782915671657635)", 0x3F36249F8428631A);
+    value(e, "sinh(-2.640915693047682e-09)", 0xBE26AF6F5DCBC9AB);
+    value(e, "log2(1+2.6273432546052786e-10)", 0x3DFA0C3D35D11AEE);
+    value(e, "asinh(-0.9332196882217588)", 0xBFEAAAD9F65BF80A);
+    value(e, "sin(0.5129013205043916)", 0x3FDF67BF979460C9);
+    value(e, "asin(0.011355438362097847)", 0x3F8741A5E4CD5519);
+    value(e, "log(1.1944844483956834e-33)", 0xC040761EF30AB0D9);
+    value(e, "rad(-5.238355648243241e-150)", 0xA09327519496CE77);
+    value(e, "cosh(16.98102239328362)", 0x41669A587DF45FB2);
+    value(e, "cosh(1.6012435134646885)", 0x4004A4B382DFBCD6);
+    value(e, "cosh(842.8222573944713)", 0x7FF0000000000000);
+    value(e, "cosh(3.881018034498038)", 0x40383F40E181376C);
+    value(e, "rad(-2.0960076329366284e+81)", 0xD073BEE2AE2F45DB);
+    value(e, "log2(1+2.4620443173153547e-12)", 0x3D8F3E588F4AEA0F);
+    value(e, "91.49394809373062", 0x4056DF9CD8771FA7);
+    value(e, "nan*exp(PI)", 0x7FF8000000000000);
+    value(e, "(13!)+1e-320", 0x41F7328CC0000000);
+    value(e, "108140.04991427301+(log10(43.397970445489584))+7", 0x40FA674AFF860B01);
+    value(e, "(-0.1 * 9)", 0xBFECCCCCCCCCCCCD);
+    value(e, "4-122871.54365591427", 0xC0FDFF38B2D08B41);
+    value(e, "nan-1e+2", 0x7FF8000000000000);
+    value(e, "31.613204-inf", 0xFFF0000000000000);
+    value(e, "(13627.594127110595)", 0x40CA9DCC0C5B6ED6);
+    value(e, "6%12.077840+5+2", 0x402A000000000000);
+    value(e, "3.5854162774075955e-173", 0x1C21BC537D47CB1D);
+    value(e, "1.4126717925975773e+35", 0x473B35027A81B98A);
+    value(e, "fract(1.0476259167177648)", 0x3FA8626C957D58FB);
+    value(e, "(-31467.162417693624)", 0xC0DEBACA650D2E9A);
+    value(e, "x + 48.4-x * -(.5)", 0x4048466666666666);
+    value(e, "sinh(-TAU)", 0xC070BBEB1603926B);
+    value(e, "1.4907634450392407e+142", 0x5D738F61CEFE87DC);
+    value(e, "trunc(max(-9,1.987599134412788e-05))", 0);
+    value(e, "8.75979687761198e-05", 0x3F16F699A4F4A2E9);
+    value(e, "x+sgn(x%67.3)", 0x3FF199999999999A);
+    value(e, "1.845560056581439+2.5", 0x401161DA7ED748E6);
+    value(e, "(stdev(12))-(6)", 0xC018000000000000);
+    value(e, "(atan2((0.00017508724999458424)+pi%,5))", 0x3F79E10712086595);
+    value(e, "stdev(0, 5, 11.0817)", 0x4012200391E2F9B0);
+    value(e, "5.458080104940313e-05+51.82", 0x4049E8F78C6ABCDD);
+    value(e, "mean(-28.406829951839505)%6", 0x3FF97D9FE05D0EA0);
+    value(e, "(11/91.89+7+cos(avg(12, inf, 0, nan))/16.0884)", 0x7FF8000000000000);
+    value(e, "atanh(29.849577125401872)", 0x7FF8000000000000);
+    value(e, "(log(50.011316))", 0x3FFB2F623940CAAD);
+    value(e, "atanh(1 * 8/3)", 0x7FF8000000000000);
+    value(e, "atan(--5)", 0x3FF5F97315254857);
+    value(e, "carmichael(11)", 0x4024000000000000);
+    value(e, "(round(isqrt(4) * tau%80.230))", 0x402A000000000000);
+    value(e, "(1) * tau", 0x401921FB54442D18);
+    value(e, "2.8779177885670736e-05%2.6558254304947044e-05^4", 0x3C204D88539B0E9D);
+    value(e, "12-PI * e*6875.366095424032+2/6+tanh(7.)*-2030476.1983309337", 0xC13FE0D6498F2361);
+    fails(e, "carmichael(0.00023661407885961888)", ABACO_ERR_MATH, 0);
+    value(e, "-89.90135", 0xC05679AFB7E90FF9);
+    value(e, "atan2((31.211874)-sgn(4.9340881596388614e-160),(y) + 11 * 1.5)", 0x3FF268BBF6E850DF);
+    value(e, "stdev(rad(11))", 0);
+    value(e, "((0.003796615753128843) + 12 + x/nan-rad(9)/10 * 2-inf)", 0x7FF8000000000000);
+    value(e, "(6/3*3.730279692332219e+35)", 0x4761F5ECB9D66FE7);
+    value(e, "(1e3/7 * 4%8.756083906762027e-06-4+y)%", 0xBFB1EB84829C833F);
+    value(e, "-0.00016366482346598163*acos(1)", 0);
+    value(e, "cos(pi%)", 0x3FEFFBF52E9D1086);
+    value(e, "(326084076*2+1)*2^-1075+1e-340", 0x00000000136FA5ED);
+    value(e, "round(sqrt(14)^2)", 0x402C000000000000);
+    value(e, "(36^(1/29))^29/36", 0x3FF0000000000000);
+    value(e, "sin(22*tau/2)", 0);
+    value(e, "exp(ln(6))%12", 0x4018000000000000);
+    value(e, "cos(27*4*atan(1)/4)", 0xBFE6A09E667F3BCD);
+    value(e, "(8718143984616938*2+1)*2^538+2^-172", 0x64EEF91B134DC5EB);
+    value(e, "cos(33*tau/6)", 0xBFF0000000000000);
+    value(e, "(8199754835999320*2+1)*2^834-2^421", 0x776D21A2323EBA58);
+    value(e, "(37715*2+1)*2^-1075+1e-340", 0x0000000000009354);
+    value(e, "(1041007801179*2+1)*2^-1075+1e-340", 0x000000F260E6735C);
+    value(e, "stddev(34.38, 38/34)", 0x4030A194C7FB2E62);
+    value(e, "floor(ln(8)/ln(9)+ln(8)/ln(9))", 0x3FF0000000000000);
+    value(e, "sqrt(12)*sqrt(37)-sqrt(444)", 0);
+    value(e, "tan(2*pi/1)", 0);
+    value(e, "floor(ln(7)/ln(8)+ln(7)/ln(8))", 0x3FF0000000000000);
+    value(e, "(36^(1/33))^33-36", 0);
+    value(e, "stddev(22.23, 23/22)", 0x40252F3E5EF3E5EF);
+    value(e, "floor(ln(19)/ln(20)+ln(19)/ln(20))", 0x3FF0000000000000);
+    value(e, "(11179556196114*2+1)*2^-1075", 0x00000A2AF179CF12);
+    value(e, "(1^(1/9))^9-1", 0);
+    value(e, "floor(sqrt(7)^2)", 0x401C000000000000);
+    value(e, "sin(17*pi/3)", 0xBFEBB67AE8584CAA);
+    value(e, "cos(2*4*atan(1)/4)", 0);
+    value(e, "round(sqrt(24)^2)", 0x4038000000000000);
+    value(e, "cos(28*pi/1)", 0x3FF0000000000000);
+    value(e, "floor(sqrt(32)^2)", 0x4040000000000000);
+    value(e, "891.97 % 0.27", 0x3FC47AE147AE147B);
+    value(e, "atan2(22.10, 10/22)", 0x3FF8CDBF9B5B94F3);
+    value(e, "sqrt(26)*sqrt(37)-sqrt(962)", 0);
+    value(e, "carmichael(6463+sin(pi))", 0x40A8100000000000);
+    value(e, "totient(12)", 0x4010000000000000);
+    value(e, "modpow(1426440516,20617094130*ln(e),55)", 0x3FF0000000000000);
+    value(e, "prevprime(36)", 0x403F000000000000);
+    value(e, "carmichael(409774830244661401)", 0x4374E1475075933B);
+    value(e, "totient(245947255763956)", 0x42DBF5D7CCACF000);
+    value(e, "prevprime(29)", 0x4037000000000000);
+    value(e, "prevprime(7105)", 0x40BBBF0000000000);
+    fails(e, "fibonacci(237119480)", ABACO_ERR_MATH, 0);
+    value(e, "jacobi(48,117427)", 0xBFF0000000000000);
+    value(e, "fib(3+sin(pi))", 0x4000000000000000);
+    value(e, "mobius(30)", 0xBFF0000000000000);
+    fails(e, "binomial(8234530529*ln(e),502357468)", ABACO_ERR_MATH, 0);
+    value(e, "mobius(14)", 0x3FF0000000000000);
+    value(e, "numdiv(sqrt(2)^2)", 0x4000000000000000);
+    value(e, "lcm(297+sin(pi),41*ln(e))", 0x40C7C88000000000);
+    fails(e, "fib(188)", ABACO_ERR_MATH, 0);
+    value(e, "sigma(1)", 0x3FF0000000000000);
+    value(e, "fibonacci(54)", 0x423415F2AC480000);
+    value(e, "isqrt(16)", 0x4010000000000000);
+    return 0;
+}
+
+# What no pass decides is an error, never a guess: a number past the proven range
+# of the primality test, or past 2^(2^40) with something still to be done to it.
+fn test_undecided() {
+    var e = evaluator();
+    fails(e, "isprime(2^89-1)", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "1+isprime(3317044064679887385961981)", ABACO_ERR_UNDECIDED, 2);
+    assert(streq(eval_err_name(e), "isprime") == 1, "the undecided function's name");
+    fails(e, "1e99999999999999+1", ABACO_ERR_UNDECIDED, 16);
+    fails(e, "sin(1e99999999999999)", ABACO_ERR_UNDECIDED, 0);
+    value(e, "1e99999999999999", 0x7FF0000000000000);
+    value(e, "(1e99999999999999)", 0x7FF0000000000000);
+    value(e, "-1e99999999999999", 0xFFF0000000000000);
+    value(e, "1e-99999999999999", 0);
+    return 0;
+}
+
+# Both evaluators on one Evaluator, in any order: neither leaves a trace in the
+# other, and an exact answer does not depend on what was worked out before it.
+fn test_side_by_side() {
+    var e = evaluator();
+    var plain = Evaluator_eval(e, "0.1+0.2");
+    assert_eq(plain, 0x3FD3333333333334, "Evaluator_eval rounds at every step");
+    value(e, "0.1+0.2", 0x3FD3333333333333);
+    assert_eq(Evaluator_eval(e, "0.1+0.2"), plain, "the same after an exact one");
+    fails(e, "1/0", ABACO_ERR_DIV_ZERO, 1);
+    assert_eq(Evaluator_eval(e, "sinh(1)"), 0x3FF2CD9FC44EB982, "sinh after an exact error");
+    value(e, "floor(4*atan(1)/pi)", 0x3FF0000000000000);
+    value(e, "0.1+0.2", 0x3FD3333333333333);
+    var other = evaluator();
+    value(other, "sin(1)", Evaluator_eval_exact(e, "sin(1)"));
+    Evaluator_set_variable(e, "x", f64_from(2));
+    value(e, "x+x", 0x4010000000000000);
+    value(other, "x*10-1", 0x3C90000000000000);
+    return 0;
+}
+
+# Literals are read digit by digit, however many there are: past the digits kept
+# the rest still breaks a tie.
+fn test_long_literals() {
+    var e = evaluator();
+    var n = 3000;
+    var s = alloc(n + 1);
+    memcpy(s, "1.00000000000000011102230246251565404236316680908203125", 55);
+    var i = 55;
+    while (i < n) {
+        store8(s + i, 48);
+        i = i + 1;
+    }
+    store8(s + n, 0);
+    value(e, s, 0x3FF0000000000000);
+    store8(s + n - 1, 49);
+    value(e, s, 0x3FF0000000000001);
+    return 0;
+}
+
+# Fractions of up to 6800 bits, in lowest terms: a hundred with 60-bit
+# denominators, 10^16 times as large so that the sum is about 1.
+fn test_large_fractions() {
+    var e = evaluator();
+    value(e, "170!/165!/(169!/164!)*165-170", 0);
+    value(e, "3^-600*6^600/2^600-1", 0);
+    value(e, "(1/3)^400*3^401", 0x4008000000000000);
+    value(e, "(2^900-1)/(2^450-1)-2^450", 0x3FF0000000000000);
+    value(e, "1/(3^700)+1/(3^701)-4/(3^701)", 0);
+    value(e, "(7^500+1)/(7^499+1)", 0x401C000000000000);
+    value(e, "100!/(98!*99)/100", 0x3FF0000000000000);
+    value(e, "(10^300+1)/(10^150-3)", 0x5F138D352E5096AF);
+    var s = alloc(4096);
+    memcpy(s, "1e16*(0", 7);
+    var pos = 7;
+    var i = 0;
+    while (i < 100) {
+        memcpy(s + pos, "+1/", 3);
+        pos = pos + 3;
+        pos = pos + fmt_int_buf(1000000000000000007 + 2 * i, s + pos);
+        i = i + 1;
+    }
+    store8(s + pos, 41);
+    store8(s + pos + 1, 0);
+    value(e, s, 0x3FEFFFFFFFFFFFFF);
+    return 0;
+}
+
+# The deepest and the longest texts there are, in bounded memory.
+fn test_limits() {
+    var e = evaluator();
+    var s = alloc(4096);
+    var i = 0;
+    while (i < 255) {
+        store8(s + i, 40);
+        store8(s + 256 + i, 41);
+        i = i + 1;
+    }
+    store8(s + 255, 49);
+    store8(s + 511, 0);
+    value(e, s, 0x3FF0000000000000);
+    i = 0;
+    while (i < 500) {
+        memcpy(s + 4 * i, "0.1+", 4);
+        i = i + 1;
+    }
+    store8(s + 1999, 0);
+    value(e, s, 0x4049000000000000);
+    var before = alloc_used();
+    i = 0;
+    while (i < 50) {
+        value(e, s, 0x4049000000000000);
+        i = i + 1;
+    }
+    assert(alloc_used() - before < 65536, "no memory of its own per evaluation");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    test_values();
+    test_infinities_and_nans();
+    test_errors();
+    test_random();
+    test_undecided();
+    test_side_by_side();
+    test_long_literals();
+    test_large_fractions();
+    test_limits();
+    # As every suite: 1 for any failure, never the count (an exit code is 8 bits).
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

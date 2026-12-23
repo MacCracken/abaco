@@ -2306,6 +2306,307 @@ fn test_evaluator_memory() {
     return 0;
 }
 
+# Every function of one f64, and pow and atan2, is the f64 nearest to its exact
+# value (2.9.0), so the same bits on every target. The expected ones are MPFR
+# 4.2's at 12000 bits; in each group the rows 2.8.0 got wrong come first.
+fn bits(e, text, want) {
+    var got = Evaluator_eval(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_NONE, text);
+    assert_eq(got, want, text);
+    return 0;
+}
+
+fn test_functions_correctly_rounded() {
+    var e = Evaluator_new();
+    # asinh: 2.8.0 missed 7 of these 12
+    bits(e, "asinh(9.406476251230894e-08)", 0x3E794014CD662D43);
+    bits(e, "asinh(0.5020574188966289)", 0x3FDEEA4FE9382919);
+    bits(e, "asinh(0.44945072134851244)", 0x3FDBE007BB4CF022);
+    bits(e, "asinh(0.4492892514826609)", 0x3FDBDD9DFBDEC336);
+    bits(e, "asinh(438747732.82321537)", 0x403497B37A03FBE8);
+    bits(e, "asinh(0.0006449635356988253)", 0x3F4522588CE9EF3C);
+    bits(e, "asinh(0.4490024562730827)", 0x3FDBD954AD62968F);
+    bits(e, "asinh(394616.0157489877)", 0x402B285A860512B4);
+    bits(e, "asinh(609703684.9127579)", 0x4034EBEFFF426901);
+    bits(e, "asinh(710)", 0x401D089D5326D8DF);
+    bits(e, "asinh(38924.11387713393)", 0x402686688D1AE66B);
+    bits(e, "asinh(232626913.31452376)", 0x4033F545A096FA2D);
+    # sqrt: 2.8.0 missed 0 of these 12
+    bits(e, "sqrt(0.5303646410468312)", 0x3FE74DEAD0869157);
+    bits(e, "sqrt(0.7587403869366993)", 0x3FEBDFB309A21B4A);
+    bits(e, "sqrt(0.9595717789496848)", 0x3FEF58B297B62D35);
+    bits(e, "sqrt(0.5163474168008761)", 0x3FE6FE8D2F27019E);
+    bits(e, "sqrt(0.0625)", 0x3FD0000000000000);
+    bits(e, "sqrt(0.15249420427781235)", 0x3FD8FE08F2B1C885);
+    bits(e, "sqrt(0.09889584221038927)", 0x3FD4206487C41FFB);
+    bits(e, "sqrt(0.3467667524339142)", 0x3FE2D803E55CE9C1);
+    bits(e, "sqrt(0.7670904923601063)", 0x3FEC06DB5DC30C6C);
+    bits(e, "sqrt(0.15661593487322434)", 0x3FD953EC8884CBC9);
+    bits(e, "sqrt(0.2858585753848858)", 0x3FE11BE9EA088F12);
+    bits(e, "sqrt(0.1)", 0x3FD43D136248490F);
+    # pow: 2.8.0 missed 6 of these 12
+    bits(e, "pow(9.288451091530487, 0.44498745798667316)", 0x400591715DB5EE81);
+    bits(e, "pow(5.0, 25.70344689788351)", 0x43A9A97194B3AED6);
+    bits(e, "pow(1e-8, 1.0000001)", 0x3E45798C4A83E998);
+    bits(e, "pow(0.326583988077356, 34.63528621200578)", 0x3C70F03E0FCF90FC);
+    bits(e, "pow(0.7351404611466179, 38.93147108794918)", 0x3EDA51853B409CF5);
+    bits(e, "pow(0.4053129744658801, 9.283532591560572)", 0x3F2DF39D5319921A);
+    bits(e, "pow(3e-8, 4.9e-324)", 0x3FF0000000000000);
+    bits(e, "pow(37, 171)", 0x779C2DB584DBE000);
+    bits(e, "pow(1.990679322123271, 0.2511115418799196)", 0x3FF305082FA808A7);
+    bits(e, "pow(711, 1e16)", 0x7FF0000000000000);
+    bits(e, "pow(9223372036854775808, 711)", 0x7FF0000000000000);
+    bits(e, "pow(1.5184501465065325, 19.0)", 0x40A5D8F0D122AD70);
+    # asin: 2.8.0 missed 7 of these 12
+    bits(e, "asin(0.5039013790787975)", 0x3FE0E64614CB49EC);
+    bits(e, "asin(2.2013975601008226e-07)", 0x3E8D8BF1C5917713);
+    bits(e, "asin(0.506812002883408)", 0x3FE101E7D89FD8A4);
+    bits(e, "asin(8.398748482860943e-08)", 0x3E768B937560BEC7);
+    bits(e, "asin(0.008603534453094364)", 0x3F819EC917EA676F);
+    bits(e, "asin(0.19274010547762876)", 0x3FC8D37ACFFBC74C);
+    bits(e, "asin(0.9530008138718965)", 0x3FF435362B23F278);
+    bits(e, "asin(0.49715756478684003)", 0x3FE0A6758665CB26);
+    bits(e, "asin(0.9285506078682387)", 0x3FF30C3E38C509D8);
+    bits(e, "asin(0.5015243879418065)", 0x3FE0CFBF87BC4525);
+    bits(e, "asin(0.9340351487589136)", 0x3FF349ECDD8C8487);
+    bits(e, "asin(0.770444581293811)", 0x3FEC252D5D3ABF34);
+    # atan2: 2.8.0 missed 3 of these 12
+    bits(e, "atan2(171, 1000)", 0x3FC5ADA6A8191EB6);
+    bits(e, "atan2(7.044351133153065e-07, 5.02675633001955)", 0x3E82CF131204F9CF);
+    bits(e, "atan2(711, 710.4)", 0x3FE9257093AF7E8F);
+    bits(e, "atan2(1e-5, -1)", 0x400921F61616CAE0);
+    bits(e, "atan2(6.374826748514617e-07, 0.0)", 0x3FF921FB54442D18);
+    bits(e, "atan2(0.7071067811865476, 3e-8)", 0x3FF921FB48E0A7DA);
+    bits(e, "atan2(37, 1)", 0x3FF8B34E55AADB0B);
+    bits(e, "atan2(1000, -1e300)", 0x400921FB54442D18);
+    bits(e, "atan2(3.3371746458362636e-07, 6.5078936742448406)", 0x3E6B87B702660663);
+    bits(e, "atan2(1.6189081966726093e-07, 7.768432510588423e-07)", 0x3FCA4C5B14AAE1A9);
+    bits(e, "atan2(9223372036854775808, 1)", 0x3FF921FB54442D18);
+    bits(e, "atan2(171, 0.7071067811865476)", 0x3FF9110B5BCA5A75);
+    # ln: 2.8.0 missed 0 of these 12
+    bits(e, "ln(1.6062050779789816)", 0x3FDE53F4E1A5F1C1);
+    bits(e, "ln(0.068964276586645)", 0xC00564B17A974A81);
+    bits(e, "ln(0.0005105769611980911)", 0xC01E51E37080E80B);
+    bits(e, "ln(1.6649356521654899)", 0x3FE0502BB9F091A9);
+    bits(e, "ln(2.2037874713902858e-203)", 0xC07D2A274E934F00);
+    bits(e, "ln(4.476511906490596e-278)", 0xC083F4F55FD65C42);
+    bits(e, "ln(0.9812177951077313)", 0xBF936A77CEFC568D);
+    bits(e, "ln(7.241037819800451e-200)", 0xC07CA89897B5E362);
+    bits(e, "ln(1.4116762991295135)", 0x3FD610D72B5D5A94);
+    bits(e, "ln(5.721518101574242e-129)", 0xC07274A0BD1544F0);
+    bits(e, "ln(1.3759915781007965)", 0x3FD46D5B618010E9);
+    bits(e, "ln(1.0715339620579837e-211)", 0xC07E5C6BFC04C09C);
+    # atanh: 2.8.0 missed 7 of these 12
+    bits(e, "atanh(9.626128799197741e-08)", 0x3E79D7067CBB1A9C);
+    bits(e, "atanh(0.5054999271678814)", 0x3FE1D03643DB32FF);
+    bits(e, "atanh(6.043844098830528e-08)", 0x3E70394C4C505443);
+    bits(e, "atanh(0.495163476226833)", 0x3FE15F41DBC60649);
+    bits(e, "atanh(0.4628626308187289)", 0x3FE007C4C2F0103F);
+    bits(e, "atanh(0.4904709405335744)", 0x3FE12C7C175E9CF7);
+    bits(e, "atanh(0.4968995341337572)", 0x3FE1721EC82E5DD5);
+    bits(e, "atanh(3.85131262501474e-08)", 0x3E64AD342A0EDDE9);
+    bits(e, "atanh(0.6100485178777733)", 0x3FE6B01DE6C7FF58);
+    bits(e, "atanh(0.0004123004974940772)", 0x3F3B054140D1E98E);
+    bits(e, "atanh(7.948150816643407e-08)", 0x3E7555ED7A8FAAB1);
+    bits(e, "atanh(0.999741404439891)", 0x4011E8121B0BDEF0);
+    # acosh: 2.8.0 missed 7 of these 12
+    bits(e, "acosh(1.0256990510074875)", 0x3FCCF5106014BF2F);
+    bits(e, "acosh(1.8970997933887663)", 0x3FF4161CFEC256BB);
+    bits(e, "acosh(1.0000622073855638)", 0x3F86D7F328A11112);
+    bits(e, "acosh(41133.79697437521)", 0x4026A2ADD75EDBE9);
+    bits(e, "acosh(1.0000452014799115)", 0x3F8378EFAC7934B3);
+    bits(e, "acosh(1.2927076620486735)", 0x3FE7EC4803CA8E13);
+    bits(e, "acosh(1.5989880377089212)", 0x3FF0BD0F6968DE85);
+    bits(e, "acosh(1467.5220368112873)", 0x401FF01AE78F3288);
+    bits(e, "acosh(1.0000127029742267)", 0x3F74A5450FFF85DF);
+    bits(e, "acosh(1.9165106510264538)", 0x3FF44715D3949164);
+    bits(e, "acosh(528.8165995298614)", 0x401BDAEB3B8172C5);
+    bits(e, "acosh(1.0000889856444006)", 0x3F8B5242231E8743);
+    # sinh: 2.8.0 missed 7 of these 12
+    bits(e, "sinh(0.36712292938027347)", 0x3FD806F86E049C7D);
+    bits(e, "sinh(709.2891827493029)", 0x7FD388F33CF9F7C7);
+    bits(e, "sinh(4.382885471921362)", 0x404403998DF3FDB6);
+    bits(e, "sinh(0.36739160526520126)", 0x3FD80BAC3193F921);
+    bits(e, "sinh(0.46709115828030756)", 0x3FDEFE25C9C26304);
+    bits(e, "sinh(3.3786014754996763e-06)", 0x3ECC577DCDD0FB49);
+    bits(e, "sinh(4.7538580840802614e-08)", 0x3E6985A71DEBB46E);
+    bits(e, "sinh(0.4820606987791402)", 0x3FE007C6B8AD21FF);
+    bits(e, "sinh(709.4160767417212)", 0x7FD62D8FDFC075DF);
+    bits(e, "sinh(0.4953238340409496)", 0x3FE081A9C223EAA0);
+    bits(e, "sinh(9.529910573566331e-09)", 0x3E44771FADA9F557);
+    bits(e, "sinh(0.45490066536233154)", 0x3FDE20D0D4C76BC6);
+    # tanh: 2.8.0 missed 7 of these 12
+    bits(e, "tanh(0.5302388841651733)", 0x3FDF1379A8B29737);
+    bits(e, "tanh(5.5347407701222035e-08)", 0x3E6DB6E3C965F67E);
+    bits(e, "tanh(0.5724638644106954)", 0x3FE08CA0A98FE0A4);
+    bits(e, "tanh(0.5718110021752056)", 0x3FE088B55DFF853F);
+    bits(e, "tanh(4.5694852388155593e-08)", 0x3E688840B06047B9);
+    bits(e, "tanh(0.5364333488224906)", 0x3FDF60CDA05F8DEC);
+    bits(e, "tanh(3.758226783652407e-08)", 0x3E642D447ED93EE2);
+    bits(e, "tanh(21.467407485393018)", 0x3FF0000000000000);
+    bits(e, "tanh(18.75074549788999)", 0x3FEFFFFFFFFFFFFF);
+    bits(e, "tanh(17.38737574759951)", 0x3FEFFFFFFFFFFFF2);
+    bits(e, "tanh(0.0007136977431776831)", 0x3F4762EDF90D7D81);
+    bits(e, "tanh(0.5663137192309718)", 0x3FE0679A80D9BEE2);
+    # acos: 2.8.0 missed 7 of these 12
+    bits(e, "acos(0.9861410931717522)", 0x3FC555C175353F0D);
+    bits(e, "acos(0.9684584865819755)", 0x3FD01DF43B9F3EB0);
+    bits(e, "acos(0.9979435104126785)", 0x3FB06BB57EA80770);
+    bits(e, "acos(0.9475502714564462)", 0x3FD4D1F3B7D33214);
+    bits(e, "acos(0.9495816357071334)", 0x3FD468D142D1AE28);
+    bits(e, "acos(0.2842744601521294)", 0x3FF4854FBC64FD83);
+    bits(e, "acos(0.9462870479479126)", 0x3FD5125572DF6D49);
+    bits(e, "acos(0.991573378396362)", 0x3FC0A0EF9DA664A6);
+    bits(e, "acos(0.9686967285469809)", 0x3FD00E427B4D7601);
+    bits(e, "acos(0.9126319692621803)", 0x3FDAF39E4AA53264);
+    bits(e, "acos(0.9072141401018305)", 0x3FDBC9A66A2DC7A4);
+    bits(e, "acos(0.9063091823635172)", 0x3FDBECD084863356);
+    # sin: 2.8.0 missed 7 of these 12
+    bits(e, "sin(0.9788605177366207)", 0x3FEA8E3AFE0ED35F);
+    bits(e, "sin(0.7704921226482)", 0x3FE649A227B85035);
+    bits(e, "sin(4.004323516209123)", 0xBFE84ED1A5ABE9F4);
+    bits(e, "sin(9.110121984824737)", 0x3FD3CEAC71B31DC3);
+    bits(e, "sin(776236.3993010994)", 0xBFE8A977A6754CC6);
+    bits(e, "sin(5.499457019499188)", 0xBFE696F00ED43403);
+    bits(e, "sin(62142.790978347184)", 0x3FEBCF5A54CACD11);
+    bits(e, "sin(6.776397540962082e-07)", 0x3EA6BCE194013E8A);
+    bits(e, "sin(138477.03418931528)", 0x3FEE2471F88A4650);
+    bits(e, "sin(3.541853309932927)", 0xBFD8F029D35191C4);
+    bits(e, "sin(233682.45659841737)", 0xBFEF5BCF2BF18B1F);
+    bits(e, "sin(1.316241273873436e-07)", 0x3E81AA921186FD52);
+    # tan: 2.8.0 missed 7 of these 12
+    bits(e, "tan(1.5031166360107766)", 0x402D817DFFFF87BA);
+    bits(e, "tan(41.5)", 0x3FE8CC9BE8D06F21);
+    bits(e, "tan(440186.98217412527)", 0xBFDC208A6262E1A1);
+    bits(e, "tan(639865.9556939513)", 0xBFFD34BC3EF6240C);
+    bits(e, "tan(6.871265720242423)", 0x3FE556410C33DB85);
+    bits(e, "tan(1e16)", 0xBFF3EC3AFB0422DF);
+    bits(e, "tan(1.5037533861116978)", 0x402DC9737A8EFDD9);
+    bits(e, "tan(8.588586868000203)", 0xBFF1B6C248314A5F);
+    bits(e, "tan(0.650832057499164)", 0x3FE85E5B4BDF32DD);
+    bits(e, "tan(1.5210294772826047)", 0x403413BD2E3822CB);
+    bits(e, "tan(1.589637223169708)", 0xC04A88ED96049285);
+    bits(e, "tan(1.5942847339155035)", 0xC045487E9F151E8E);
+    # cosh: 2.8.0 missed 7 of these 12
+    bits(e, "cosh(709.8622930902458)", 0x7FE153480FF0ABDF);
+    bits(e, "cosh(0.0006261473592417957)", 0x3FF00000349F18E1);
+    bits(e, "cosh(19.495120600994746)", 0x41A1744F8E858948);
+    bits(e, "cosh(6.766448758340317)", 0x407B21CB5AD8A724);
+    bits(e, "cosh(710.4232887524108)", 0x7FEE5C75D1EE4B2C);
+    bits(e, "cosh(710.1114224620482)", 0x7FE63A0EDEADDA81);
+    bits(e, "cosh(710.407285996282)", 0x7FEDE111C2D28C0C);
+    bits(e, "cosh(709.2830516323504)", 0x7FD36A61EE3D11E8);
+    bits(e, "cosh(709.4865848587082)", 0x7FD7CC53978F030E);
+    bits(e, "cosh(709.4644715333563)", 0x7FD7471565CBABE3);
+    bits(e, "cosh(710.3011057121735)", 0x7FEADE85762C8B08);
+    bits(e, "cosh(709.8284416258136)", 0x7FE0BFA74D9F021F);
+    # log10: 2.8.0 missed 7 of these 12
+    bits(e, "log10(4.1467707861231314e-161)", 0xC0640C3BB82CB0D1);
+    bits(e, "log10(1.36458612580535e-16)", 0xC02FBAE127C20780);
+    bits(e, "log10(8.031649876421357e-209)", 0xC06A030BD6DF02A6);
+    bits(e, "log10(41.5)", 0x3FF9E38666ABBC59);
+    bits(e, "log10(1.761738491803331e-203)", 0xC06958213F6911E4);
+    bits(e, "log10(1.2624416513656237e-16)", 0xC02FCC2E07D32C00);
+    bits(e, "log10(1.3655620248870747e-176)", 0xC065FBAB875CAE14);
+    bits(e, "log10(2.468630501815819e-43)", 0xC0454DC3FFB299D0);
+    bits(e, "log10(1.4557952363116079e-65)", 0xC050358FC3C8E48A);
+    bits(e, "log10(7.929393959694491e-50)", 0xC0488CE5B42DBD54);
+    bits(e, "log10(0.26589005105444835)", 0xBFE268D72B006600);
+    bits(e, "log10(2.3652453070463856e-71)", 0xC051A812699A6134);
+    # rad: 2.8.0 missed 7 of these 12
+    bits(e, "rad(189.22350655759135)", 0x400A6BAB8103B579);
+    bits(e, "rad(234.34613340132967)", 0x40105C463842F520);
+    bits(e, "rad(77.99871346565874)", 0x3FF5C8068A4FACC7);
+    bits(e, "rad(685.8127222011576)", 0x4027F07B36FE74EC);
+    bits(e, "rad(51.60705349350394)", 0x3FECD2A41224D2E0);
+    bits(e, "rad(440.6948340190486)", 0x401EC42C75AC9A25);
+    bits(e, "rad(295.6780113564331)", 0x4014A4687BD7C9A0);
+    bits(e, "rad(632.3483948234161)", 0x402612B830AE1201);
+    bits(e, "rad(200.27550192113415)", 0x400BF6B75C3FBAFF);
+    bits(e, "rad(684.2779863150654)", 0x4027E2C44B74EDBD);
+    bits(e, "rad(545.0169758261341)", 0x40230651856DA0F9);
+    bits(e, "rad(426.54143451891696)", 0x401DC738C077A8B6);
+    # atan: 2.8.0 missed 0 of these 12
+    bits(e, "atan(19.91040980794162)", 0x3FF8546ED5520C16);
+    bits(e, "atan(8.794280254359369e-07)", 0x3EAD823AADF4D88F);
+    bits(e, "atan(711)", 0x3FF91C388A29E493);
+    bits(e, "atan(28.12797037669148)", 0x3FF8906C42130D54);
+    bits(e, "atan(0.125)", 0x3FBFD5BA9AAC2F6E);
+    bits(e, "atan(38.92658206511818)", 0x3FF8B8C7FA8C2FB4);
+    bits(e, "atan(48.309348416210085)", 0x3FF8CD34FB482A9A);
+    bits(e, "atan(2.6711225050877936e-07)", 0x3E91ECF419F6DFB8);
+    bits(e, "atan(47.679382434911446)", 0x3FF8CC165263EDA8);
+    bits(e, "atan(710)", 0x3FF91C367668C617);
+    bits(e, "atan(37.006275953250125)", 0x3FF8B353232896E3);
+    bits(e, "atan(5.941221807464395e-07)", 0x3EA3EF787DFA4CFA);
+    # cos: 2.8.0 missed 7 of these 12
+    bits(e, "cos(651676.8209111136)", 0xBFEB4CF4999B262F);
+    bits(e, "cos(2.407726307881555)", 0xBFE7C34D21E856B4);
+    bits(e, "cos(1.2536471304773578)", 0x3FD3F5804C9AC65E);
+    bits(e, "cos(6.957355509879019)", 0x3FE8FFCC088D3435);
+    bits(e, "cos(1000)", 0x3FE1FF026793F1BB);
+    bits(e, "cos(48834.11137694889)", 0x3FD77A903D5CE967);
+    bits(e, "cos(630802.755435792)", 0xBFE6DC2114D105DC);
+    bits(e, "cos(9.709122721220005)", 0xBFEEB70E455E3C9A);
+    bits(e, "cos(142010.3222887346)", 0xBFE3A6986B6D7639);
+    bits(e, "cos(7.36881654397132)", 0x3FDDD8C02478FE23);
+    bits(e, "cos(0.6790638767840047)", 0x3FE8E6B1E8D15BDF);
+    bits(e, "cos(2.4882746679678043)", 0xBFE9690877A86A75);
+    # exp: 2.8.0 missed 7 of these 12
+    bits(e, "exp(374.41101809460974)", 0x61B1E3530CF92850);
+    bits(e, "exp(457.3373090585603)", 0x692BD2FE20415F97);
+    bits(e, "exp(170)", 0x4F43229C5C0D358F);
+    bits(e, "exp(466.44582364261737)", 0x69FEAD437D10FB9B);
+    bits(e, "exp(680.4359266918866)", 0x7D494EEAE3FCDFBE);
+    bits(e, "exp(669.1190702766721)", 0x7C442DC225C28B60);
+    bits(e, "exp(245.36146038736717)", 0x560F9917A7D1D210);
+    bits(e, "exp(310.69034965681317)", 0x5BF2C8AF5AD051FB);
+    bits(e, "exp(0.2601121726388511)", 0x3FF4C0D25169E1CA);
+    bits(e, "exp(525.603124257691)", 0x6F537EAE37CACA9B);
+    bits(e, "exp(0.673094839951921)", 0x3FFF5D5E04ABA518);
+    bits(e, "exp(0.49222901951207754)", 0x3FFA2CE3131D6E02);
+    # deg: 2.8.0 missed 7 of these 12
+    bits(e, "deg(4.428139689252102)", 0x406FB6D6C171DAC9);
+    bits(e, "deg(6.287015361124208)", 0x40768382D9BB4D89);
+    bits(e, "deg(3e-8)", 0x3EBCD681461F359C);
+    bits(e, "deg(6.417468971854017)", 0x4076FB1A298297E1);
+    bits(e, "deg(5.55633750322826)", 0x4073E5ACCDD545C0);
+    bits(e, "deg(3.9206828858444176)", 0x406C146F43DEF3A4);
+    bits(e, "deg(4.252142056034945)", 0x406E7427451E9094);
+    bits(e, "deg(3.7650021779230354)", 0x406AF6FFDFD066F1);
+    bits(e, "deg(0.7071067811865476)", 0x404441D26D59DFD0);
+    bits(e, "deg(5.158048608988196)", 0x4072788CF799E45C);
+    bits(e, "deg(0.33251382203465596)", 0x40330D38307D2736);
+    bits(e, "deg(1.2993769515592586)", 0x40529CB963E552FB);
+    # log2: 2.8.0 missed 0 of these 12
+    bits(e, "log2(3.817840484723811e-176)", 0xC08235D00D4DAAFD);
+    bits(e, "log2(2.0032718225326458e-174)", 0xC082081AE41168E8);
+    bits(e, "log2(3.056350845136375e-40)", 0xC060687D7303DC10);
+    bits(e, "log2(1.3896170912868503e-206)", 0xC0855EBD70B716E4);
+    bits(e, "log2(8.240652345686811e-121)", 0xC078EE91935E8BEC);
+    bits(e, "log2(2.3528622505157144e-29)", 0xC057C67EF103AE76);
+    bits(e, "log2(3.45576854242399e-214)", 0xC08628D42F3B6092);
+    bits(e, "log2(1.5273368282719122e-150)", 0xC07F1AD9E405846E);
+    bits(e, "log2(167892073018.63266)", 0x4042A4F5892CC7D3);
+    bits(e, "log2(100)", 0x401A934F0979A371);
+    bits(e, "log2(1.8197611276954336e-167)", 0xC0814F2F99E668FF);
+    bits(e, "log2(2.062871809991756e-217)", 0xC0867E828B627F5B);
+    # log: 2.8.0 missed 7 of these 12
+    bits(e, "log(0.0625)", 0xBFF34413509F79FF);
+    bits(e, "log(0.75)", 0xBFBFFBFC2BBC7803);
+    bits(e, "log(41.5)", 0x3FF9E38666ABBC59);
+    bits(e, "log(170)", 0x4001D7F59AA5BECC);
+    bits(e, "log(1.0000001)", 0x3E6750E5CA0B1098);
+    bits(e, "log(0.25)", 0xBFE34413509F79FF);
+    bits(e, "log(1.7976931348623157e308)", 0x40734413509F79FF);
+    bits(e, "log(1e6)", 0x4018000000000000);
+    bits(e, "log(22)", 0x3FF57A903478A3EE);
+    bits(e, "log(100)", 0x4000000000000000);
+    bits(e, "log(0.1)", 0xBFF0000000000000);
+    bits(e, "log(1e-8)", 0xC020000000000000);
+    return 0;
+}
+
 fn main() {
     alloc_init();
     println("=== abaco eval tests ===");
@@ -2362,6 +2663,7 @@ fn main() {
     test_modulo_exact();
     test_nan_and_integer_args();
     test_evaluator_memory();
+    test_functions_correctly_rounded();
     # Propagate failure to the process exit code. assert_summary() RETURNS
     # _assert_fail; discarding it and returning 0 made a red suite exit 0, and
     # CI gates on the exit code — so failures shipped green (fixed 2.4.4).

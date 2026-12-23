@@ -1,0 +1,229 @@
+# abaco evaluation error tests: where an evaluation failed, about what, and what
+# happens when the allocator refuses memory
+
+include "lib/syscalls.cyr"
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/tagged.cyr"
+include "lib/hashmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/assert.cyr"
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+include "src/eval.cyr"
+
+# `text` fails with `code` at byte `at`, about `name` (0 for none), in every
+# evaluator.
+fn place(e, text, code, at, name) {
+    var way = 0;
+    while (way < 3) {
+        if (way == 0) { Evaluator_eval(e, text); }
+        if (way == 1) { Evaluator_eval_exact(e, text); }
+        if (way == 2) { Evaluator_eval_value(e, text); }
+        assert_eq(eval_err(e), code, text);
+        assert_eq(eval_err_at(e), at, text);
+        if (name == 0) { assert_eq(eval_err_name(e), 0, text); }
+        else {
+            assert(eval_err_name(e) != 0, text);
+            if (eval_err_name(e) != 0) { assert_streq(eval_err_name(e), name, text); }
+        }
+        way = way + 1;
+    }
+    return 0;
+}
+
+fn test_places() {
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "inf", 0x7FF0000000000000);
+    place(e, "1/0", ABACO_ERR_DIV_ZERO, 1, 0);
+    place(e, "7 % (2-2)", ABACO_ERR_DIV_ZERO, 2, 0);
+    place(e, "2*foo(1)", ABACO_ERR_UNKNOWN_FN, 2, "foo");
+    place(e, "2 * bar", ABACO_ERR_UNKNOWN_VAR, 4, "bar");
+    place(e, "1+max(1)", ABACO_ERR_ARITY, 2, "max");
+    place(e, "sin(1,2)", ABACO_ERR_ARITY, 0, "sin");
+    place(e, "mean()", ABACO_ERR_ARITY, 0, "mean");
+    place(e, "1+gcd(0.5,3)", ABACO_ERR_MATH, 2, "gcd");
+    place(e, "2+factorial(171)", ABACO_ERR_MATH, 2, "factorial");
+    place(e, "2+171!", ABACO_ERR_MATH, 5, 0);
+    place(e, "gcd(inf,3)", ABACO_ERR_MATH, 0, "gcd");
+    # the first failure stands
+    place(e, "foo(1)+1/0", ABACO_ERR_UNKNOWN_FN, 0, "foo");
+    place(e, "1/0+foo(1)", ABACO_ERR_DIV_ZERO, 1, 0);
+    # what has no place: at its token, its byte, or the text's end
+    place(e, "1 2", ABACO_ERR_PARSE, 2, 0);
+    place(e, "1+2)", ABACO_ERR_PARSE, 3, 0);
+    place(e, "3 $ 4", ABACO_ERR_PARSE, 2, 0);
+    place(e, "1..2", ABACO_ERR_PARSE, 2, 0);
+    place(e, "1+\xC3\xA9", ABACO_ERR_PARSE, 2, 0);
+    place(e, "\xC3\xA9+foo", ABACO_ERR_PARSE, 0, 0);
+    place(e, "2*(3", ABACO_ERR_PARSE, 4, 0);
+    place(e, "1+", ABACO_ERR_INVALID, 2, 0);
+    place(e, "1+  ", ABACO_ERR_INVALID, 4, 0);
+    place(e, "", ABACO_ERR_INVALID, 0, 0);
+    # an inserted `*` has no byte of its own: its right operand's
+    place(e, "2(3)foo", ABACO_ERR_UNKNOWN_VAR, 4, "foo");
+    return 0;
+}
+
+# The readers describe the last evaluation, and nothing after a good one.
+fn test_readers_reset() {
+    var e = Evaluator_new();
+    assert_eq(eval_err_at(e), 0 - 1, "a new evaluator has no failure");
+    assert_eq(eval_err_name(e), 0, "nor a name");
+    Evaluator_eval(e, "1+foo(2)");
+    assert_eq(eval_err_at(e), 2, "the failure");
+    Evaluator_eval(e, "1+2");
+    assert_eq(eval_err_at(e), 0 - 1, "gone after a good evaluation");
+    assert_eq(eval_err_name(e), 0, "and its name");
+    # the name is the evaluator's own copy, not the caller's text
+    var text = alloc(16);
+    memcpy(text, "abc+1", 6);
+    Evaluator_eval(e, text);
+    memset(text, 88, 5);
+    assert_streq(eval_err_name(e), "abc", "the name outlives the text");
+    return 0;
+}
+
+fn partial(e, text, code, at) {
+    Evaluator_eval_partial(e, text);
+    assert_eq(eval_err(e), code, text);
+    assert_eq(eval_err_at(e), at, text);
+    return 0;
+}
+
+fn test_partial() {
+    var e = Evaluator_new();
+    partial(e, "2+3*", ABACO_ERR_NONE, 0 - 1);
+    partial(e, "2+sqrt(", ABACO_ERR_NONE, 0 - 1);
+    partial(e, "1/0", ABACO_ERR_DIV_ZERO, 1);
+    partial(e, "2+foo(1)", ABACO_ERR_UNKNOWN_FN, 2);
+    partial(e, "2+x", ABACO_ERR_UNKNOWN_VAR, 2);
+    partial(e, "1+2)", ABACO_ERR_PARSE, 3);
+    return 0;
+}
+
+# `text` by one of the four ways to evaluate it, as f64 bits.
+fn by(e, way, text) {
+    if (way == 0) { return Evaluator_eval(e, text); }
+    if (way == 1) { return Evaluator_eval_exact(e, text); }
+    if (way == 2) { return Evaluator_eval_partial(e, text); }
+    var v = Evaluator_eval_value(e, text);
+    if (v == 0) { return f64_from(0); }
+    var tag, bits = Value_as_f64(v);
+    if (is_ok(tag) == 0) { return f64_from(0); }
+    return bits;
+}
+
+# Refuses each allocation of an evaluation in turn: it must fail with NOMEM, 0
+# and no place, and the evaluator must answer once there is memory again.
+# Returns how many allocations there were.
+fn refuse_each(way, text) {
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "x", f64_from(7));
+    var want = by(e, way, text);
+    var code = eval_err(e);
+    var n = 0;
+    while (n < 200) {
+        var a = test_allocator();
+        alloc_push(a);
+        e = Evaluator_new();
+        Evaluator_set_variable(e, "x", f64_from(7));
+        test_allocator_fail_after(a, test_allocator_alloc_count(a) + n);
+        var got = by(e, way, text);
+        var refused = eval_err(e) == ABACO_ERR_NOMEM;
+        if (refused == 1) {
+            assert_eq(got, 0, text);
+            assert_eq(eval_err_at(e), 0 - 1, text);
+            assert_eq(eval_err_name(e), 0, text);
+            test_allocator_fail_after(a, 0 - 1);
+            got = by(e, way, text);
+        }
+        assert_eq(eval_err(e), code, text);
+        assert_eq(got, want, text);
+        alloc_pop();
+        if (refused == 0) { return n; }
+        n = n + 1;
+    }
+    return n;
+}
+
+fn test_refused_evaluation() {
+    var way = 0;
+    while (way < 4) {
+        var n = refuse_each(way, "sinh(1)+acosh(3)*x");
+        n = n + refuse_each(way, "median(3,1,2,sqrt(2))-foo");
+        n = n + refuse_each(way, "isprime(2^64+13)+modpow(3,200,1000007)/x");
+        n = n + refuse_each(way, "stddev(1,2,x)+atan2(0-1,x)+deg(1)%0.3");
+        assert(n > 0 && n < 200, "some allocations were refused, and an end was reached");
+        way = way + 1;
+    }
+    return 0;
+}
+
+# A refused Evaluator is 0, and a refused variable -1 with the others kept.
+fn test_refused_evaluator_and_variable() {
+    var n = 0;
+    var made = 0;
+    while (made == 0 && n < 50) {
+        var a = test_allocator();
+        alloc_push(a);
+        test_allocator_fail_after(a, n);
+        made = Evaluator_new();
+        alloc_pop();
+        n = n + 1;
+    }
+    assert(n > 1 && made != 0, "Evaluator_new is 0 until all its memory is there");
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "kept", f64_from(5));
+    n = 0;
+    var r = 0 - 1;
+    while (r != 0 && n < 100) {
+        var b = test_allocator();
+        alloc_push(b);
+        test_allocator_fail_after(b, 0);
+        # each new name asks for memory, and the map's growth for more
+        r = Evaluator_set_variable(e, "late", f64_from(6));
+        alloc_pop();
+        assert_eq(r, 0 - 1, "a refused variable is -1");
+        assert_eq(Evaluator_eval(e, "kept"), f64_from(5), "the others stand");
+        Evaluator_eval(e, "late");
+        assert_eq(eval_err(e), ABACO_ERR_UNKNOWN_VAR, "and it is unknown");
+        r = Evaluator_set_variable(e, "late", f64_from(6));
+        n = n + 1;
+    }
+    assert_eq(r, 0, "with memory it is set");
+    assert_eq(Evaluator_eval(e, "late"), f64_from(6), "to its value");
+    return 0;
+}
+
+# A Value constructor that gets no memory is 0, not a write through it.
+fn test_refused_value() {
+    var a = test_allocator();
+    alloc_push(a);
+    test_allocator_fail_after(a, 0);
+    var v = Value_float(f64_from(1));
+    alloc_pop();
+    assert_eq(v, 0, "a refused Value is 0");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    test_places();
+    test_readers_reset();
+    test_partial();
+    test_refused_evaluation();
+    test_refused_evaluator_and_variable();
+    test_refused_value();
+    # As every suite: 1 for any failure, never the count (an exit code is 8 bits).
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

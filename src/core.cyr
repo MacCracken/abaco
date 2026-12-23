@@ -56,6 +56,7 @@ struct Value { tag; data1; data2; }
 # Build a Value wrapping an i64 integer.
 fn Value_integer(n) {
     var v = alloc(24);
+    if (v == 0) { return 0; }
     store64(v, INTEGER);
     store64(v + 8, n);
     store64(v + 16, 0);
@@ -65,6 +66,7 @@ fn Value_integer(n) {
 # Build a Value wrapping an f64 (bit pattern).
 fn Value_float(f) {
     var v = alloc(24);
+    if (v == 0) { return 0; }
     store64(v, FLOAT);
     store64(v + 8, f);
     store64(v + 16, 0);
@@ -74,6 +76,7 @@ fn Value_float(f) {
 # Build a Value as the exact fraction num/den (both i64).
 fn Value_fraction(num, den) {
     var v = alloc(24);
+    if (v == 0) { return 0; }
     store64(v, FRACTION);
     store64(v + 8, num);
     store64(v + 16, den);
@@ -83,6 +86,7 @@ fn Value_fraction(num, den) {
 # Build a Value as a complex number re + im*i (both f64 bit patterns).
 fn Value_complex(re, im) {
     var v = alloc(24);
+    if (v == 0) { return 0; }
     store64(v, COMPLEX);
     store64(v + 8, re);
     store64(v + 16, im);
@@ -92,6 +96,7 @@ fn Value_complex(re, im) {
 # Build a Value wrapping a text cstring (caller owns the string).
 fn Value_text(s) {
     var v = alloc(24);
+    if (v == 0) { return 0; }
     store64(v, TEXT);
     store64(v + 8, s);
     store64(v + 16, 0);
