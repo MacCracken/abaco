@@ -58,6 +58,8 @@ fn _fz_rand() {
 
 fn _fz_u(m) {
     var r = _fz_rand();
+    # The low bits of an LCG repeat; see fuzz_ai.fcyr.
+    r = r ^ (r >> 32);
     if (r < 0) { r = 0 - r; }
     return r % m;
 }
@@ -201,9 +203,18 @@ fn _fz_pathological(which, e) {
     if (n == 3) { name = "isprime("; }
     var nl = strlen(name);
     var digits = _fz_u(19) + 1;
+    # One in four within 10^4 of 2^63 on either side, where an argument stops
+    # fitting an i64: 19 random digits hardly ever pass it.
+    var near = _fz_u(4);
+    if (near == 0) { digits = 19; }
     buf = alloc(nl + digits + 4);
     memcpy(buf, name, nl);
     pos = nl;
+    if (near == 0) {
+        memcpy(buf + pos, "922337203685477", 15);
+        pos = pos + 15;
+        i = 15;
+    }
     while (i < digits) { store8(buf + pos, 48 + _fz_u(10)); pos = pos + 1; i = i + 1; }
     store8(buf + pos, 41); pos = pos + 1;
     store8(buf + pos, 0);
@@ -344,7 +355,8 @@ fn _fz_check_ntheory_name(buf, fi, r, err, v0, v1, v2) {
         if (err != ABACO_ERR_MATH) { _fz_puts(buf); _fz_fail(" refused by the library but not ABACO_ERR_MATH"); }
         return 0;
     }
-    if (err != ABACO_ERR_NONE || r != f64_from(want)) { _fz_puts(buf); _fz_fail(" disagrees with the library"); }
+    want = f64_from(want);
+    if (err != ABACO_ERR_NONE || r != want) { _fz_puts(buf); _fz_fail(" disagrees with the library"); }
     return 0;
 }
 
@@ -420,7 +432,8 @@ fn _fz_call_shape(e) {
             if (v1 > v0) { want = 0; }
             else { want = _fz_choose(v0, v1); }
         }
-        if (ok == 1 && (err != ABACO_ERR_NONE || r != f64_from(want))) {
+        want = f64_from(want);
+        if (ok == 1 && (err != ABACO_ERR_NONE || r != want)) {
             _fz_puts(buf); _fz_fail(" disagrees with the i64 oracle");
         }
         return 0;

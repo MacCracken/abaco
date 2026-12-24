@@ -9,16 +9,9 @@
 # binary method on the primitive, and compounds to ~12× on a full
 # Miller–Rabin round.
 #
-# All three operands are u64, as the name says. A negative i64 exponent is an
-# exponent of 2^63 or more, but bayan's loop runs `while (exp > 0)` — signed —
-# so through 2.4.8 mod_pow(3, 0-1, 7) answered 1 instead of 3^(2^64-1) mod 7 = 6
-# (CHANGELOG 2.4.9). Split it: x^e = x^(e - 2^63) * (x^(2^62))^2.
-fn mod_pow(base, exp, modulus) {
-    if (exp >= 0) { return bayan_u64_powmod(base, exp, modulus); }
-    var lo = bayan_u64_powmod(base, exp & ABACO_I64_MAX, modulus);
-    var q = bayan_u64_powmod(base, 4611686018427387904, modulus);   # x^(2^62)
-    return bayan_u64_mulmod(lo, bayan_u64_mulmod(q, q, modulus), modulus);
-}
+# All three operands are u64, as the name says: a negative i64 exponent is an
+# exponent of 2^63 or more, so mod_pow(3, 0-1, 7) is 3^(2^64-1) mod 7 = 6.
+fn mod_pow(base, exp, modulus) { return bayan_u64_powmod(base, exp, modulus); }
 
 # One Miller-Rabin round: 1 when witness a proves the odd n composite, where
 # n - 1 = 2^r * d with d odd. A witness >= n proves nothing and is skipped.
@@ -29,7 +22,7 @@ fn _mr_witness(n, d, r, a) {
     if (x == n - 1) { return 0; }
     var j = 1;
     while (j < r) {
-        x = mod_pow(x, 2, n);
+        x = bayan_u64_mulmod(x, x, n);
         if (x == n - 1) { return 0; }
         j = j + 1;
     }
@@ -48,23 +41,23 @@ fn _mr_witness(n, d, r, a) {
 # Every witness is load-bearing: 3825123056546413051 passes bases 2..31 and
 # only 37 catches it (pinned by test_is_prime_pseudoprimes).
 #
+# Fewer witnesses are proven enough for a smaller n (2.9.1): psi_k, the smallest
+# strong pseudoprime to the first k primes, is A014233's k-th entry (Jaeschke
+# 1993 to psi_8, Jiang & Deng 2014 for psi_9 to psi_11, Sorenson & Webster 2015
+# for psi_12), and an n below it that has passed those k is prime. psi_7 = psi_8
+# and psi_9 = psi_10 = psi_11.
+#
 # Do not widen the input beyond i64 without re-selecting witnesses.
 fn is_prime(n) {
     if (n < 2) { return 0; }
     if (n < 4) { return 1; }
     if (n % 2 == 0) { return 0; }
     if (n % 3 == 0) { return 0; }
-    # Small primes fast path
-    if (n < 25) {
-        if (n == 5) { return 1; }
-        if (n == 7) { return 1; }
-        if (n == 11) { return 1; }
-        if (n == 13) { return 1; }
-        if (n == 17) { return 1; }
-        if (n == 19) { return 1; }
-        if (n == 23) { return 1; }
-        return 0;
-    }
+    if (n % 5 == 0) { return n == 5; }
+    if (n % 7 == 0) { return n == 7; }
+    if (n % 11 == 0) { return n == 11; }
+    if (n % 13 == 0) { return n == 13; }
+    if (n < 289) { return 1; }                       # 17^2
     # Write n-1 as 2^r * d
     var d = n - 1;
     var r = 0;
@@ -76,14 +69,22 @@ fn is_prime(n) {
     # twelve came from a 96-byte table alloc()ed on EVERY call — the bump
     # allocator never frees, so 64 MB per million calls (CHANGELOG 2.4.9).
     if (_mr_witness(n, d, r, 2) == 1) { return 0; }
+    if (n < 2047) { return 1; }
     if (_mr_witness(n, d, r, 3) == 1) { return 0; }
+    if (n < 1373653) { return 1; }
     if (_mr_witness(n, d, r, 5) == 1) { return 0; }
+    if (n < 25326001) { return 1; }
     if (_mr_witness(n, d, r, 7) == 1) { return 0; }
+    if (n < 3215031751) { return 1; }
     if (_mr_witness(n, d, r, 11) == 1) { return 0; }
+    if (n < 2152302898747) { return 1; }
     if (_mr_witness(n, d, r, 13) == 1) { return 0; }
+    if (n < 3474749660383) { return 1; }
     if (_mr_witness(n, d, r, 17) == 1) { return 0; }
+    if (n < 341550071728321) { return 1; }
     if (_mr_witness(n, d, r, 19) == 1) { return 0; }
     if (_mr_witness(n, d, r, 23) == 1) { return 0; }
+    if (n < 3825123056546413051) { return 1; }
     if (_mr_witness(n, d, r, 29) == 1) { return 0; }
     if (_mr_witness(n, d, r, 31) == 1) { return 0; }
     if (_mr_witness(n, d, r, 37) == 1) { return 0; }
@@ -274,14 +275,29 @@ fn _rho_factor_into(m, out, cnt) {
 }
 
 # Returns a vec of prime factors (sorted, with repetition); empty for n < 2.
+# 0 when the allocator refuses memory.
 # Trial division pushes its primes in order; a cofactor past the bound goes to
 # rho, whose primes all exceed every trial-division prime, so sorting just
 # those (at most four) keeps the whole list sorted.
 fn factor(n) {
+    var ps[504];                       # an i64 has at most 62 prime factors
+    var cnt = _factor_into(n, &ps);
     var factors = vec_new();
-    if (n < 2) { return factors; }
+    if (factors == 0) { return 0; }
+    var i = 0;
+    while (i < cnt) {
+        if (vec_push_a(default_alloc(), factors, load64(&ps + i * 8)) != 0) { return 0; }
+        i = i + 1;
+    }
+    return factors;
+}
+
+fn _factor_into(n, ps) {
+    var cnt = 0;
+    if (n < 2) { return 0; }
     while (n % 2 == 0) {
-        vec_push(factors, 2);
+        store64(ps + cnt * 8, 2);
+        cnt = cnt + 1;
         n = n / 2;
     }
     var d = 3;
@@ -291,7 +307,8 @@ fn factor(n) {
     while (d <= lim) {
         if (n % d == 0) {
             while (n % d == 0) {
-                vec_push(factors, d);
+                store64(ps + cnt * 8, d);
+                cnt = cnt + 1;
                 n = n / d;
             }
             root = _isqrt(n);
@@ -300,21 +317,15 @@ fn factor(n) {
         }
         d = d + 2;
     }
-    if (n == 1) { return factors; }
+    if (n == 1) { return cnt; }
     if (root <= ABACO_FACTOR_TRIAL) {
         # Every d up to isqrt(n) was tried: n is prime.
-        vec_push(factors, n);
-        return factors;
+        store64(ps + cnt * 8, n);
+        return cnt + 1;
     }
-    var big[32];
-    var cnt = _rho_factor_into(n, &big, 0);
-    _sort_i64(&big, cnt);
-    var i = 0;
-    while (i < cnt) {
-        vec_push(factors, load64(&big + i * 8));
-        i = i + 1;
-    }
-    return factors;
+    var big = _rho_factor_into(n, ps + cnt * 8, 0);
+    _sort_i64(ps + cnt * 8, big);
+    return cnt + big;
 }
 
 # -- Euler's totient function --
@@ -644,7 +655,8 @@ fn mobius(n) {
 }
 
 # tau(n), the number of divisors of n >= 1: prod(e + 1). 0 for n <= 0. At
-# most 2^15-ish for an i64, so it always fits. Hardy & Wright, §16.7.
+# most 161,280 for an i64 (9200527969062830400), so it always fits. Hardy &
+# Wright, §16.7.
 fn num_divisors(n) {
     if (n < 1) { return 0; }
     var ps[128];
@@ -661,7 +673,7 @@ fn num_divisors(n) {
 
 # Ok(sigma(n)), the sum of the divisors of n >= 1: prod(1 + p + ... + p^e),
 # each factor by Horner's rule; Err(0) for n <= 0, or when the sum does not fit
-# in i64 (sigma(n) can pass 2^63 for n above ~2^61). Every product is tested
+# in i64 (sigma(n) can pass 2^63 for n above ~2^60.3). Every product is tested
 # before it is formed. Hardy & Wright, §16.7.
 fn sum_divisors(n) {
     if (n < 1) { return Err(0); }

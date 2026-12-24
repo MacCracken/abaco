@@ -34,8 +34,8 @@
 # hand, the arena of the numbers a pass has made, the arena of the constants;
 # the first thing that went wrong; the working precision; whether it is the last
 # pass; the largest and the smallest binary exponent met (0 if none is above or
-# below it); the sign of an overflow; and pi and ln 2 at each precision of
-# _xr_level, from _XC_PI and _XC_LN2 on.
+# below it); the sign of an overflow; pi and ln 2 at each precision of
+# _xr_level, from _XC_PI and _XC_LN2 on; and the work done since _xr_begin.
 enum XrState {
     _XC_MEM = 0;
     _XC_KEEP = 8;
@@ -48,7 +48,8 @@ enum XrState {
     _XC_HUGE = 64;
     _XC_PI = 72;
     _XC_LN2 = 200;
-    _XC_SIZE = 328;
+    _XC_WORK = 328;
+    _XC_SIZE = 336;
 }
 
 # A number. A rational (BALL 0) is S * (N/D) * 2^E with N and D odd naturals
@@ -72,7 +73,7 @@ enum XrKind { _XR_RATIONAL; _XR_BALL; _XR_FAROUT; _XR_SPECIAL; }
 # positive.
 enum XrCode {
     _XR_RETRY = (0 - 1);       # more bits are needed
-    _XR_HUGE = (0 - 2);        # the value is past 2^(2^40)
+    _XR_HUGE = (0 - 2);        # the value is past 2^(2^40 - 1), with a proven sign
     _XR_NOMEM = (0 - 3);       # the allocator refused memory
     _XR_UNDECIDED = (0 - 4);   # more bits do not help
 }
@@ -100,6 +101,8 @@ enum XrLimits {
     _XR_FAR = 1099511627776;
     # The digits of a literal that are read exactly: more than _XR_CAP bits hold.
     _XR_DIGITS = 2100;
+    # The work one evaluation may take, in products of two limbs or as much time.
+    _XR_WORK = 2000000000;
     # The arenas' first chunks, in bytes.
     _XR_MEM_CHUNK = 65536;
     _XR_KEEP_CHUNK = 32768;
@@ -123,6 +126,25 @@ fn _xr_new() {
     if (load64(c + _XC_MEM) == 0 || load64(c + _XC_KEEP) == 0 || load64(c + _XC_HOLD) == 0) { return 0; }
     return c;
 }
+
+# Starts an evaluation: none of its work is done.
+fn _xr_begin(c) {
+    store64(c + _XC_WORK, 0);
+    return 0;
+}
+
+# Notes `n` units of work. An evaluation that takes more than _XR_WORK of them is
+# _XR_UNDECIDED: the count is the same on every machine, and so is what is
+# refused.
+fn _xr_charge(c, n) {
+    n = n + load64(c + _XC_WORK);
+    store64(c + _XC_WORK, n);
+    if (n > _XR_WORK && load64(c + _XC_CODE) == 0) { store64(c + _XC_CODE, _XR_UNDECIDED); }
+    return 0;
+}
+
+# 1 when the evaluation has had all the work it may take.
+fn _xr_spent(c) { return load64(c + _XC_WORK) > _XR_WORK; }
 
 # Starts a pass at `prec` bits: every number of the pass before is gone.
 fn _xr_pass(c, prec, last) {
@@ -171,8 +193,10 @@ fn _xr_copy(c, a, v) {
     return r;
 }
 
-# `words` words of scratch, or 0 with the code set.
+# `words` words of scratch, or 0 with the code set. Whoever asks fills them, so
+# they are charged as work, and what is linear in them needs no charge of its own.
 fn _xr_words(c, words) {
+    _xr_charge(c, words);
     if (load64(c + _XC_CODE) != 0) { return 0; }
     var p = arena_alloc(load64(c + _XC_MEM), 8 * words);
     if (p == 0) { store64(c + _XC_CODE, _XR_NOMEM); }
@@ -192,6 +216,14 @@ fn _xr_overflow(c, s) {
     if (load64(c + _XC_CODE) != 0) { return 0; }
     store64(c + _XC_CODE, _XR_HUGE);
     store64(c + _XC_HUGE, s);
+    return 0;
+}
+
+# After the steps on the way to a value: an overflow of theirs is not the
+# value's, so what it is stays open. Through 2.9.0 it was taken for the value,
+# and stddev(2^(2^40 - 1), 2^(2^40 - 1)) was an infinity. Returns 0.
+fn _xr_midway(c) {
+    if (load64(c + _XC_CODE) == _XR_HUGE) { store64(c + _XC_CODE, _XR_UNDECIDED); }
     return 0;
 }
 
@@ -327,6 +359,7 @@ fn _xr_nat_mul(c, a, b) {
     if (a == 0 || b == 0) { return 0; }
     var an = load64(a);
     var bn = load64(b);
+    _xr_charge(c, an * bn);
     var r = _xr_nat(c, an + bn);
     if (r == 0) { return 0; }
     if (an == 0 || bn == 0) { return r; }
@@ -498,6 +531,7 @@ fn _xr_nat_div(c, a, b, rem) {
     }
     var n = load64(b);
     var m = load64(a) - n;
+    _xr_charge(c, 8 * (n + 8) * (m + 1));
     var q = _xr_nat(c, m + 1);
     var u = _xr_words(c, load64(a) + 1);
     var v = _xr_words(c, n + 1);
@@ -542,14 +576,11 @@ fn _xr_limbs_submul(u, v, n, g) {
     var k = 0;
     var carry = 0;
     while (k < n) {
-        var p = g * load64(v + 8 * k) + carry;
-        carry = p >> 28;
-        var x = load64(u + 8 * k) - (p & _XR_MASK);
-        if (x < 0) {
-            x = x + _XR_BASE;
-            carry = carry + 1;
-        }
-        store64(u + 8 * k, x);
+        # x is negative as often as not: its low bits are the limb, and the shift
+        # rounds down, so there is no branch to miss.
+        var x = load64(u + 8 * k) - g * load64(v + 8 * k) - carry;
+        store64(u + 8 * k, x & _XR_MASK);
+        carry = 0 - (x >>> 28);
         k = k + 1;
     }
     var y = load64(u + 8 * n) - carry;
@@ -589,6 +620,7 @@ fn _xr_nat_gcd(c, a, b) {
     }
     # x >= y from here on
     while (load64(y) > 2) {
+        _xr_charge(c, 16 * load64(y) + 512);
         var from = _xr_nat_bits(x) - 60;
         if (from < 0) { from = 0; }
         var u = _xr_nat_word(x, from);
@@ -681,19 +713,37 @@ fn _xr_nat_gcd_step(x, y, p, q, r, s) {
     return 0;
 }
 
-# sqrta rounded down, by Newton's iteration from above.
+# The square root of a, rounded down: Newton's iteration on ever more of a's first
+# bits. A step doubles the bits that are right, so all of them cost about as much
+# as the last (Dickinson, the integer square root of CPython's math.isqrt): with
+# 2*bits + 1 or 2*bits + 2 bits in a, x is within 1 of the root of its first
+# 2*d + 1 or 2*d + 2.
 fn _xr_nat_sqrt(c, a) {
     if (a == 0) { return 0; }
     if (load64(a) == 0) { return a; }
-    var one = _xr_nat_of(c, 1);
-    var x = _xr_nat_shl(c, one, (_xr_nat_bits(a) + 1) / 2);
-    loop {
-        var y = _xr_nat_shr(c, _xr_nat_add(c, x, _xr_nat_div(c, a, x, 0)), 1);
-        if (y == 0) { return 0; }
-        if (_xr_nat_cmp(y, x) >= 0) { return x; }
-        x = y;
+    var bits = (_xr_nat_bits(a) - 1) / 2;
+    var s = _xr_bitlen(bits);
+    var d = 0;
+    var e = 0;
+    var w = 1;                                    # x, while it fits a word
+    while (s > 0 && bits >> (s - 1) <= _XR_W) {
+        s = s - 1;
+        e = d;
+        d = bits >> s;
+        w = (w << (d - e - 1)) + _xr_nat_word(a, 2 * bits - e - d + 1) / w;
     }
-    return 0;
+    var x = _xr_nat_of(c, w);
+    while (s > 0 && x != 0) {
+        s = s - 1;
+        e = d;
+        d = bits >> s;
+        var q = _xr_nat_div(c, _xr_nat_shr(c, a, 2 * bits - e - d + 1), x, 0);
+        x = _xr_nat_add(c, _xr_nat_shl(c, x, d - e - 1), q);
+    }
+    var square = _xr_nat_mul(c, x, x);
+    if (square == 0) { return 0; }
+    if (_xr_nat_cmp(square, a) > 0) { return _xr_nat_sub(c, x, _xr_nat_of(c, 1)); }
+    return x;
 }
 
 # a^k, for k >= 0.
@@ -868,7 +918,13 @@ fn _xr_rat(c, s, n, d, e) {
 }
 
 # v itself, its exponent noted unless v may be zero: past 2^40 it is an
-# overflow, and below -2^40 a ball about zero.
+# overflow, and below -2^40 a ball about zero. A ball overflows by its end
+# nearest zero: through 2.9.0 its centre was enough, so what was left of
+# sin(pi)*2^(2^40 - 1)*2^200 on the first pass was an infinity. A ball goes to
+# zero one binade later than a rational: a fraction's top may be one more than
+# its ball's, and a caller that has seen the fraction's sign relies on the ball
+# not to hold zero (through 2.9.0 sqrt(2^-1099511627775/5) divided by 0, and ln
+# of it never ended).
 fn _xr_seen(c, v) {
     if (v == 0 || load64(c + _XC_CODE) != 0) { return 0; }
     var n = load64(v + _XN_N);
@@ -876,8 +932,11 @@ fn _xr_seen(c, v) {
     var rm = load64(v + _XN_RM);
     var re = load64(v + _XN_RE);
     var top = _xr_top(v);
-    if (top > _XR_FAR) { return _xr_overflow(c, load64(v + _XN_S)); }
-    if (top < 0 - _XR_FAR) {
+    if (top > _XR_FAR) {
+        if (rm != 0 && _xr_past(v, _XR_FAR - 1) == 0) { return _xr_need(c); }
+        return _xr_overflow(c, load64(v + _XN_S));
+    }
+    if (top < 0 - _XR_FAR - load64(v + _XN_BALL)) {
         # N/D < N, and D has _XR_CAP bits or so at most
         var m, e = _xr_mag_nat(n, load64(v + _XN_E));
         m, e = _xr_mag_add(m, e, rm, re);
@@ -889,18 +948,31 @@ fn _xr_seen(c, v) {
     return v;
 }
 
+# 1 when every number v may be is 2^k or more in size, by the end of the ball v
+# nearest zero. A 0 proves nothing.
+fn _xr_past(v, k) {
+    if (load64(v + _XN_D) != 0) { return _xr_top(v) - 2 >= k; }
+    var m, e = _xr_mag_nat_low(load64(v + _XN_N), load64(v + _XN_E));
+    m, e = _xr_mag_less(m, e, load64(v + _XN_RM), load64(v + _XN_RE));
+    return m != 0 && e + 29 >= k;
+}
+
 # The k with 2^(k-1) <= |v| < 2^k or, for a fraction, within a factor 2 of that;
-# a ball's is its centre's. v is not 0.
+# a ball's is its centre's, which says nothing of its ends (_xr_past does). v is
+# not 0.
 fn _xr_top(v) {
     var top = load64(v + _XN_E) + _xr_nat_bits(load64(v + _XN_N));
     if (load64(v + _XN_D) != 0) { top = top - _xr_nat_bits(load64(v + _XN_D)) + 1; }
     return top;
 }
 
-# A number too small to follow: zero, give or take 2^(-2^40).
-fn _xr_speck(c) {
+# A number too small to follow: zero, give or take 2^(4 - 2^40).
+fn _xr_speck(c) { return _xr_near_zero(c, 4 - _XR_FAR); }
+
+# Zero, give or take 2^k, for what is no zero and not followed further.
+fn _xr_near_zero(c, k) {
     store64(c + _XC_LOW, (0 - _XR_FAR));
-    return _xr_num(c, 1, 0, _xr_nat(c, 0), 0, 0, 1, (0 - _XR_FAR));
+    return _xr_num(c, 1, 0, _xr_nat(c, 0), 0, 0, 1, k);
 }
 
 # The ball about s*n*2^e of radius rm*2^re, its centre cut to c.prec bits.
@@ -1113,10 +1185,13 @@ fn _xr_div(c, x, y) {
 
 # 1 on the last pass when v's radius is so small that a choice takes it for
 # none: 2^-_XR_TINY of the smallest number met, and never when that is too small
-# to follow.
+# to follow or the largest too large: the pass has no bits for more than
+# 2^_XR_TOP. Through 2.9.0 the largest was not looked at, and
+# floor((10^2100 - 1)/10^2100) was 1.
 fn _xr_is_tiny(c, v) {
     if (load64(c + _XC_LAST) == 0) { return 0; }
     if (load64(v + _XN_RM) == 0) { return 1; }
+    if (load64(c + _XC_TOP) > _XR_TOP) { return 0; }
     var low = load64(c + _XC_LOW);
     return low >= 0 - _XR_TOP && load64(v + _XN_RE) + 31 < low - _XR_TINY;
 }
@@ -1134,13 +1209,20 @@ fn _xr_sign(c, v) {
 }
 
 # The sign of x - y. The difference is no number of the expression's, so it is
-# not noted as one met.
+# not noted as one met, and one too large has a sign all the same: through 2.9.0
+# it was taken for the value, and the smaller of 2^(2^40 - 1) and its negative
+# was +Inf.
 fn _xr_cmp(c, x, y) {
+    if (load64(c + _XC_CODE) != 0) { return 0; }
     var top = load64(c + _XC_TOP);
     var low = load64(c + _XC_LOW);
     var d = _xr_sub(c, x, y);
     store64(c + _XC_TOP, top);
     store64(c + _XC_LOW, low);
+    if (load64(c + _XC_CODE) == _XR_HUGE) {
+        store64(c + _XC_CODE, 0);
+        return load64(c + _XC_HUGE);
+    }
     return _xr_sign(c, d);
 }
 
@@ -1151,22 +1233,42 @@ fn _xr_abs(c, v) {
     return _xr_neg(c, v);
 }
 
-# The two ends of v, as rationals. They are not noted as numbers met: a radius
-# says nothing of the expression.
+# The two ends of v, as rationals, or two with nothing between them and v's. They
+# are not noted as numbers met: a radius says nothing of the expression.
 fn _xr_ends(c, v): (i64, i64) {
     if (v == 0 || load64(c + _XC_CODE) != 0) { return (0, 0); }
     if (load64(v + _XN_BALL) == 0) { return (v, v); }
     # A radius far below the centre's last bit is taken up to it, so that the
-    # ends stay short.
+    # ends stay short, and never past the next integer: through 2.9.0 the ends of
+    # 2^1000 and next to nothing were 2^100 from it, and its fract was -2^100.
+    # From about 2^5800 on no rational is long enough for that.
     var rm = load64(v + _XN_RM);
     var re = load64(v + _XN_RE);
-    if (rm != 0 && load64(load64(v + _XN_N)) > 0 && re + 30 < load64(v + _XN_E) - 900) {
+    var last = load64(v + _XN_E);
+    if (last > 0 && _xr_top(v) <= _XR_CAP - 1000) { last = 0; }
+    if (rm != 0 && load64(load64(v + _XN_N)) > 0 && re + 30 < last - 900) {
         rm = 1;
-        re = load64(v + _XN_E) - 900;
+        re = last - 900;
+    }
+    # One below 2^(-2^40) is taken up to it, where an end is still a rational.
+    if (rm != 0 && re + _xr_bitlen(rm) < 4 - _XR_FAR) {
+        rm = 1;
+        re = 4 - _XR_FAR;
+    }
+    # And one so far above the centre that lining them up would take room without
+    # bound swallows it, the centre being shorter than that.
+    var s = load64(v + _XN_S);
+    var n = load64(v + _XN_N);
+    if (rm != 0 && s != 0 && re - load64(v + _XN_E) > 4 * _XR_CAP) {
+        rm, re = _xr_mag_add(rm, re, 1 << 29, load64(v + _XN_E) + _xr_nat_bits(n) - 29);
+        s = 0;
+        n = _xr_nat(c, 0);
     }
     var top = load64(c + _XC_TOP);
     var low = load64(c + _XC_LOW);
-    var mid = _xr_rat(c, load64(v + _XN_S), load64(v + _XN_N), 0, load64(v + _XN_E));
+    var mid = _xr_rat(c, s, n, 0, load64(v + _XN_E));
+    # a centre below 2^(-2^40) is zero there, give or take its size
+    if (mid != 0) { rm, re = _xr_mag_add(rm, re, load64(mid + _XN_RM), load64(mid + _XN_RE)); }
     var lo = mid;
     var hi = mid;
     if (rm != 0 && mid != 0) {
@@ -1179,6 +1281,14 @@ fn _xr_ends(c, v): (i64, i64) {
     }
     store64(c + _XC_TOP, top);
     store64(c + _XC_LOW, low);
+    # An end past 2^(2^40), or below 2^(-2^40), is no rational here, and v is not
+    # known to be either.
+    if (load64(c + _XC_CODE) == _XR_HUGE) { store64(c + _XC_CODE, 0); lo = 0; }
+    if (load64(c + _XC_CODE) != 0) { return (0, 0); }
+    if (lo == 0 || hi == 0 || load64(lo + _XN_BALL) != 0 || load64(hi + _XN_BALL) != 0) {
+        _xr_need(c);
+        return (0, 0);
+    }
     return (lo, hi);
 }
 
@@ -1193,6 +1303,11 @@ fn _xr_hull(c, lo, hi) {
     var mid = _xr_ball_of(c, _xr_scale(c, _xr_add(c, hi, lo), (0 - 1)));
     store64(c + _XC_TOP, top);
     store64(c + _XC_LOW, low);
+    if (load64(c + _XC_CODE) == _XR_HUGE) {
+        # lo + hi or hi - lo is too large, which need not be so of what is between
+        store64(c + _XC_CODE, 0);
+        return _xr_need(c);
+    }
     if (half == 0 || mid == 0) { return 0; }
     var rm, re = _xr_mag_nat(load64(half + _XN_N), load64(half + _XN_E));
     rm, re = _xr_mag_add(rm, re, load64(half + _XN_RM), load64(half + _XN_RE));
@@ -1219,18 +1334,38 @@ fn _xr_floor_exact(c, v) {
     return _xr_rat(c, s, q, 0, 0);
 }
 
+# A ball that holds floor(v), for a v that is not about zero: floor(v) is above
+# v - 1 and not above v.
+fn _xr_floor_far(c, v) {
+    var b = _xr_ball_of(c, v);
+    if (b == 0) { return 0; }
+    var rm, re = _xr_mag_add(load64(b + _XN_RM), load64(b + _XN_RE), 1 << 29, 0 - 29);
+    return _xr_ball(c, load64(b + _XN_S), load64(b + _XN_N), load64(b + _XN_E), rm, re);
+}
+
 # The largest integer not above v, a rational. On the last pass a ball that
-# holds an integer is that integer if its radius is tiny.
+# holds an integer is that integer if its radius is tiny. Where the integer
+# would be longer than any number here is kept, or v is past 2^2200 and its ends
+# leave the integer open, it is a ball. Through 2.9.0 a rational's was built
+# whatever its length, and the 13 bytes of floor(2^4e9/3) took 3.3 GB (2.9.1
+# audit).
 fn _xr_floor(c, v) {
     if (v == 0 || load64(c + _XC_CODE) != 0) { return 0; }
-    if (load64(v + _XN_BALL) == 0) { return _xr_floor_exact(c, v); }
-    if (_xr_top(v) > 4 * _XR_CAP) { return _xr_need(c); }
+    if (load64(v + _XN_BALL) == 0) {
+        if (_xr_whole(v) == 1 || _xr_top(v) <= 4 * _XR_CAP) { return _xr_floor_exact(c, v); }
+    }
+    if (load64(v + _XN_S) != 0) {
+        if (_xr_top(v) > 4 * _XR_CAP) { return _xr_floor_far(c, v); }
+    }
     var lo, hi = _xr_ends(c, v);
     var a = _xr_floor_exact(c, lo);
     var b = _xr_floor_exact(c, hi);
     if (a == 0 || b == 0) { return 0; }
     if (_xr_cmp(c, a, b) == 0) { return a; }
     if (_xr_is_tiny(c, v) == 1) { return b; }
+    if (load64(v + _XN_S) != 0 && load64(c + _XC_CODE) == 0) {
+        if (_xr_top(v) > _XR_TOP) { return _xr_floor_far(c, v); }
+    }
     return _xr_need(c);
 }
 
@@ -1424,7 +1559,8 @@ fn _xr_even(c, t, kind, s) {
     var n = l + 1;
     var k = 1;
     var sign = 1;
-    while (n > 0) {
+    while (n > 0 && load64(c + _XC_CODE) == 0) {
+        _xr_charge(c, n * load64(zn) + 8 * n);
         n = _xr_fix_mul(q, p, n, zn + 8, load64(zn), l);
         sign = sign * s;
         if (kind == 2) {
@@ -1439,6 +1575,7 @@ fn _xr_even(c, t, kind, s) {
         q = x;
         k = k + 1;
     }
+    if (load64(c + _XC_CODE) != 0) { return 0; }
     var rm, re = _xr_mag(4 * k + 9, 0 - _XR_W * l);
     rm, re = _xr_mag_add(rm, re, load64(z + _XN_RM), load64(z + _XN_RE));
     return _xr_ball(c, 1, _xr_nat_trim(sum, l + 2), 0 - _XR_W * l, rm, re);
@@ -1488,11 +1625,15 @@ fn _xr_constant(c, row) {
     if (load64(slot) == 0) {
         var top = load64(c + _XC_TOP);
         var low = load64(c + _XC_LOW);
+        # Its work is not charged: it would be only where it was not at hand.
+        var work = load64(c + _XC_WORK);
+        store64(c + _XC_WORK, 0);
         store64(c + _XC_PREC, bits);
         var v = 0;
         if (row == _XC_PI) { v = _xr_pi_series(c); }
         else { v = _xr_ln2_series(c); }
         store64(c + _XC_PREC, prec);
+        store64(c + _XC_WORK, work);
         store64(c + _XC_TOP, top);
         store64(c + _XC_LOW, low);
         if (v == 0) { return 0; }
@@ -1592,8 +1733,9 @@ fn _xr_exp(c, x) {
     var top = 0;
     if (load64(load64(x + _XN_N)) > 0) { top = _xr_top(x); }
     if (top > 41) {
-        if (_xr_sign(c, x) > 0) { return _xr_overflow(c, 1); }
-        if (load64(c + _XC_CODE) != 0) { return 0; }
+        # |x| >= 2^40, so e^|x| is past 2^(2^40), if x's ball lies wholly there
+        if (_xr_past(x, 40) == 0) { return _xr_need(c); }
+        if (load64(x + _XN_S) > 0) { return _xr_overflow(c, 1); }
         return _xr_speck(c);
     }
     # x = k*ln 2 + t with |t| <= 0.35 or so, and e^t = cosh t + t*(sinh t/t).
@@ -1794,15 +1936,19 @@ fn _xr_sinh(c, x, even) {
     return r;
 }
 
-# tanh x.
+# tanh x. From 2^39 on it is +-1 but for less than 2*e^(-2|x|), and e^|x| would
+# pass 2^(2^40) before |x| does 2^40: through 2.9.0 that made tanh(1e12) an
+# infinity.
 fn _xr_tanh(c, x) {
     if (x == 0 || load64(c + _XC_CODE) != 0) { return 0; }
     if (load64(load64(x + _XN_N)) > 0) {
-        if (_xr_top(x) > 40) {                   # 1 - |tanh x| < 2*e^(-2|x|)
-            if (_xr_sign(c, x) == 0) { return 0; }
-            # What it lacks of 1 is a number too, and too small to follow.
+        if (_xr_top(x) > 39) {
+            # A ball about 2^39 or more that reaches below 2^38 is a wide one.
+            if (_xr_past(x, 38) == 0) { return _xr_need(c); }
+            # What it lacks of 1 is a number too, and too small to follow: less
+            # than 2^(1 - 0.72*2^40).
             store64(c + _XC_LOW, 0 - _XR_FAR);
-            return _xr_num(c, 1, load64(x + _XN_S), _xr_nat_of(c, 1), 0, 0, 1, (0 - _XR_FAR));
+            return _xr_num(c, 1, load64(x + _XN_S), _xr_nat_of(c, 1), 0, 0, 1, (0 - _XR_FAR / 2));
         }
     }
     return _xr_div(c, _xr_sinh(c, x, 0), _xr_sinh(c, x, 1));
@@ -1819,12 +1965,22 @@ fn _xr_atanh(c, x) {
 }
 
 # asinh x: ln(|x| + sqrt(1 + x^2)) with x's sign, and below 1/2 atanh(x/sqrt(1 +
-# x^2)), which loses nothing for a small x.
+# x^2)), which loses nothing for a small x. For an |x| past 2^_XR_TOP, whose
+# square need not fit, it is ln(2|x|) and less than 1/(4x^2) more.
 fn _xr_asinh(c, x) {
     if (x == 0 || load64(c + _XC_CODE) != 0) { return 0; }
-    var root = _xr_sqrt(c, _xr_add(c, _xr_int(c, 1), _xr_mul(c, x, x)));
     var small = load64(load64(x + _XN_N)) == 0;
-    if (small == 0) { small = _xr_top(x) <= (0 - 1); }
+    if (small == 0) {
+        if (_xr_top(x) > _XR_TOP) {
+            if (_xr_past(x, _XR_TOP - 1) == 0) { return _xr_need(c); }
+            var most = _xr_add(c, _xr_ln(c, _xr_abs(c, x)), _xr_ln2(c));
+            most = _xr_add(c, most, _xr_near_zero(c, 0 - 2 * _XR_TOP));
+            if (load64(x + _XN_S) < 0) { return _xr_neg(c, most); }
+            return most;
+        }
+        small = _xr_top(x) <= (0 - 1);
+    }
+    var root = _xr_sqrt(c, _xr_add(c, _xr_int(c, 1), _xr_mul(c, x, x)));
     if (small) { return _xr_atanh_small(c, _xr_div(c, x, root)); }
     var r = _xr_ln(c, _xr_add(c, _xr_abs(c, x), root));
     if (load64(x + _XN_S) < 0) { return _xr_neg(c, r); }
@@ -1923,6 +2079,7 @@ fn _xr_decimal(c, p, i, n) {
         }
     }
     _xr_nat_push(a, scale, part);
+    _xr_charge(c, load64(a) * load64(a) * 4);     # each push went over all the limbs there were
     var ten = 0;
     if (i + 1 < n && (load8(p + i) | 32) == 101) {
         i = i + 1;
@@ -1942,8 +2099,15 @@ fn _xr_decimal(c, p, i, n) {
     }
     ten = ten - after;
     if (load64(a) == 0) { return _xr_rat(c, 0, a, 0, 0); }
-    if (ten > _XR_FAR / 4) { return _xr_overflow(c, 1); }
-    if (ten < 0 - _XR_FAR / 4) { return _xr_speck(c); }
+    # 2^3 < 10 < 2^4: past these the literal is past 2^(+-2^40). Through 2.9.0
+    # they were _XR_FAR / 4, where 10^ten is only 2^(0.83*2^40), and the radius
+    # of a small one did not reach it.
+    if (ten > _XR_FAR / 3) { return _xr_overflow(c, 1); }
+    if (ten < 0 - _XR_FAR / 3) {
+        var k = _xr_nat_bits(a) + 3 * ten;
+        if (k < 4 - _XR_FAR) { k = 4 - _XR_FAR; }
+        return _xr_near_zero(c, k);
+    }
     var far = ten;
     if (far < 0) { far = 0 - far; }
     var five = _xr_int(c, 5);

@@ -36,3 +36,12 @@ this ADR gave 3.317 × 10²⁴, which is ψ₁₃, the bound with witness 41 add
   not widen `is_prime` past `i64` without re-selecting witnesses for the larger
   range. See [`../architecture/004-miller-rabin-witness-bound.md`](../architecture/004-miller-rabin-witness-bound.md).
 - Citations live in [`../sources.md`](../sources.md).
+
+## Update — 2.9.1: fewer witnesses where they are proven enough
+
+The witness set stays. What changes is that a small n does not go through all of
+it: ψ_k, the smallest strong pseudoprime to the first k primes (OEIS A014233), is
+known for each k up to 13, so an n < ψ_k that has passed k witnesses is prime.
+Below 2047 one witness is enough, below 3.2 × 10⁹ four, below 3.4 × 10¹⁴ seven.
+Trial division by 5, 7, 11 and 13 comes first, and alone decides below 17². The
+answers are the same; a prime near 10⁹ takes about a third of the work.

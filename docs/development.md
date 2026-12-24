@@ -21,8 +21,8 @@ cyrius build src/main.cyr build/abaco
 # Runnable demo.
 cyrius run programs/basic.cyr
 
-# Check a single file (with the stdlib it resolves through cyrius.cyml).
-cyrius check --with-deps src/eval.cyr
+# Check the library (with the stdlib it resolves through cyrius.cyml).
+cyrius check --with-deps src/main.cyr
 ```
 
 ## Test
@@ -35,7 +35,7 @@ cyrius test
 cyrius test tests/test_ai.tcyr
 ```
 
-Expected output: `9 passed, 0 failed` (one per suite). Each suite prints its
+Expected output: `11 passed, 0 failed` (one per suite). Each suite prints its
 own `N passed, 0 failed (N total)` line; the current assertion count is in
 [`development/state.md`](development/state.md).
 
@@ -45,7 +45,7 @@ mid-handshake, on ephemeral 127.0.0.1 ports — nothing leaves loopback, and
 each server exits on its own after 240 s idle (it is killed at the end of a
 normal run). The stall cases run in forked children under a 1.5–4 s deadline
 and the silent-server case waits out the 10 s step bound, all alongside the
-rest, so the suite takes ~12 s (~3 min under qemu). Its certificates are
+rest, so the suite takes ~12 s (the same under qemu). Its certificates are
 committed under `tests/fixtures/tls/`; `scripts/gen-tls-fixtures.sh`
 regenerates them (OpenSSL ≥ 3.4). `tests/test_ccy_tls_libssl.tcyr` builds the
 libssl-only configuration and checks that HTTPS is refused there.
@@ -67,7 +67,7 @@ history script and commit the delta.
 ## Fuzz
 
 ```bash
-# All 4 harnesses, 10k iters each (FUZZ_TIMEOUT seconds per harness, default 600).
+# Every harness, 10k iters each (FUZZ_TIMEOUT seconds per harness, default 600).
 ./fuzz/run.sh
 
 # Higher iter count (1-999999999; anything else exits 2).
@@ -78,6 +78,7 @@ history script and commit the delta.
 ./build/fuzz_ntheory 50000
 ./build/fuzz_units 50000
 ./build/fuzz_ai 50000
+./build/fuzz_dsp 50000
 ```
 
 ## Lint
@@ -117,7 +118,7 @@ cyrius capacity --check src/main.cyr
 ```
 
 Most tables are under 2% full; the function-name hash is the busiest at
-roughly half its slots. We don't need the gate yet but the data is useful to
+about a third of its slots. We don't need the gate yet but the data is useful to
 watch.
 
 ## Release
@@ -143,11 +144,11 @@ abaco/
 ├── cyrius.cyml           # package manifest + stdlib deps + [lib] bundle
 ├── VERSION               # single source of truth
 ├── src/                  # library modules (core, ntheory, dsp,
-│                         # eval, units, ai, main)
+│                         # real, eval, units, ai, main)
 ├── tests/                # *.tcyr — auto-discovered by `cyrius test`;
 │                         # fixtures/tls: HTTPS test certificates
 ├── benches/              # *.bcyr — run by `cyrius bench`
-├── fuzz/                 # fuzz_eval / fuzz_ntheory / fuzz_units / fuzz_ai
+├── fuzz/                 # fuzz_eval / fuzz_ntheory / fuzz_units / fuzz_ai / fuzz_dsp
 ├── programs/             # runnable demos (basic.cyr)
 ├── lib/                  # vendored Cyrius stdlib (gitignored;
 │                         # `cyrius deps`, checked by cyrius.lock)

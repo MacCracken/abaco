@@ -5,6 +5,135 @@ All notable changes to Abaco will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.9.1] — 2026-12-24
+
+**The P(-1) audit: exact evaluation made sound, unit conversions rounded once, and
+refused memory handled everywhere.** The first audit of the whole project since
+2.4.9, the FFT of 2.8.0 included
+([`docs/audit/2026-12-24-audit.md`](docs/audit/2026-12-24-audit.md)). No function is
+added, removed or changed in its arguments; the
+[upgrade notes](docs/guides/consuming-abaco.md#291--the-p-1-audits-fixes) list what a
+caller may notice.
+
+Suite 5189 → **7088** asserts in 11 files; fuzz 5/5 at 20,000 iterations; fmt / lint
+/ vet clean; aarch64 (qemu) green.
+
+### Fixed
+
+- **`Evaluator_eval_exact` gave a wrong value with no error** in several kinds of
+  expression, all but the last with numbers far outside the f64 range on the way. Each
+  is now the right value, or `ABACO_ERR_UNDECIDED` where no value can be proven:
+  - `tanh(x)` was ±Inf for |x| from 7.6·10¹¹ to 1.1·10¹², and an overflow inside
+    `asinh`, `atan2`, `%`, `^` or `mean` came back as the function's value:
+    `atan2(2^(2^39+5), 2^-(2^39))` was Inf and is π/2;
+  - a ball was judged by its middle, not its ends, in `exp`, `tanh` and the overflow
+    test: `sin(pi)*2^(2^40-1)*2^200` was −Inf and is undecided;
+  - a literal with an exponent below −2^38, and 1 over a power that just passes
+    2^(2^40), had too small an error bound: `1e-274877906945*1e274877906944` was 0
+    and is 0.1;
+  - two numbers past 2^2200 could be taken for equal: `floor((10^2100-1)/10^2100)`
+    was 1. A `floor`, `sign` or comparison that rests on an equality beside such a
+    number is now undecided, also where 2.9.0 had guessed right;
+  - `fract`, `floor`, `ceil` and `%` of a power of two from 2^900 on, with something
+    beside it that is zero to every bit looked at, took an integer 2^(k−900) away:
+    `fract(2^1000+(tanh(6)-sinh(6)/cosh(6)))` was −2^100 and is 0.
+- **`Evaluator_eval_exact` crashed or never returned** for the square root or the
+  logarithm of a fraction just above 2^(−2^40), such as `sqrt(2^-1099511627775/5)`
+  (SIGFPE) and `ln` of it.
+- **`floor`, `ceil`, `round` and `trunc` of a number past the f64 range**, such as
+  `floor(exp(10000))`, are ±Inf like the number itself; they were undecided, and still
+  are past 2^(2^40).
+- **A short text could run for minutes or take gigabytes.** A `floor` or `%` of
+  a fraction shifted it by its exponent, however large; a 4 KB text ran 210 s. The
+  first kind is answered at once, and every evaluation now stops with
+  `ABACO_ERR_UNDECIDED` after a fixed amount of work, about 2 s ([ADR 0005](docs/adr/0005-exact-evaluation.md)).
+- **Unit conversions are rounded once.** One in five missed the nearest f64: 1 ft was
+  12.000000000000002 in, 1 N was 99999.99999999999 dyn, −253.6 °C was
+  −424.47999999999996 °F. They no longer overflow on the way either: 1e308 km is
+  6.2e307 mi (it was Inf), and −459.67 °F is 0 K (it was −5.7e-14 K). The kelvin's
+  offset is still the f64 nearest to 273.15, which is 2.3e-14 low, so a conversion from
+  or to K is off by that much: 300 K is still 26.850000000000023 °C, and 762 K was
+  911.93 °F and is 911.9300000000001 °F.
+- **Refused memory is an error value in every module**, as it was in the evaluator
+  since 2.9.0. `UnitRegistry_*`, `Unit_new`, `Value_to_latex`, `ConversionResult_new`,
+  `Currency_new`, `factor` and all of `ai` crashed. A call that fails leaves what it
+  was changing as it was.
+- **A null text is an error, not a crash**, in the evaluator, `category_from_str`,
+  `Value_to_latex`, `Value_as_f64`, `reg_add`, `CurrencyCache_convert` and
+  `CalcHistory_save_to_file`. In a history entry it is an empty text.
+- **Evaluator:**
+  - `x^n` for an integer n is always the nearest f64 (`9007199254740991^-1` was one
+    unit off);
+  - `median` of an even count no longer overflows between two finite values;
+  - `rad` of a negative subnormal keeps its sign when it becomes 0;
+  - `Evaluator_set_variable` refuses `pi`, `PI`, `e`, `E`, `tau` and `TAU` with −1. It
+    said 0, and expressions went on using the constant;
+  - a NaN has the same bits on every target.
+- **Units:** `reg_add` refuses a null name or symbol and a factor that is 0 or not
+  finite; two units with one symbol are no longer taken for one; a lookup keeps no
+  memory (a plural or mixed-case name kept 16 to 48 bytes, a long unknown one twice
+  its length).
+- **`Value_as_f64` of a fraction** is the nearest f64 with parts past 2^53 too (up to
+  2.2 units off before).
+- **DSP:** `f64_rms2` and `window_enbw` no longer return +Inf where the answer is
+  finite; `window_scalloping_loss` accepts a window whose sum is negative; `irfft`
+  may write to `re` or `im` itself (half of those samples were wrong).
+- **Natural language:** "X% of Y" no longer overflows where the answer is finite.
+- **Currency:** `base` is decoded like any other JSON string, and an empty one, raw
+  control bytes, or `base`, `rates` or a currency given twice are `AI_ERR_CURRENCY`; a
+  currency also as `EUR` and `eur`, where both have a usable rate and no escapes. A
+  plaintext base URL with something else after its port is refused; the fetch asked for
+  `/` instead of the path.
+- **CI's security scan** saw neither typed arrays, computed sizes, hexadecimal syscall
+  numbers nor the process functions; it does, and fails when it cannot run.
+
+### Changed
+
+- **The bundle needs Cyrius ≥ 6.7.21** (2.9.0: ≥ 6.7.19), for the stdlib calls that
+  report refused memory where the older ones end the process. abaco's own pin stays at
+  6.7.24.
+- **Faster, with the same results** (instructions, against 2.9.0; in time, an
+  interleaved A/B has a geomean of ×0.82 over 155 benchmarks):
+  - everyday expressions −25 to −41 %: `2+3` −30 %, `2 * x + 1` −41 %,
+    `sqrt(144) + sin(pi/2)` −25 %, a `stddev` of eight −25 %;
+  - `is_prime` −66 % for a prime near 10⁹ and −25 % near 2^61, by fewer witnesses where
+    they are proven enough, and about half over all composites: one whose smallest factor
+    is 5, 7, 11 or 13 is now found by division (−97 %), the others hardly change;
+  - `km` → `mi` −24 %, a lookup by symbol −47 %;
+  - `Evaluator_eval_exact` of `sqrt(2)` −41 %, `asin(0.3)` −30 %, a `stddev` of
+    eight −18 %: a square root by doubling precision, a division without a branch;
+  - `window_kaiser_fill` −48 %, `fft_twiddles` −74 %.
+- **Slower:** `UnitRegistry_new` +11 %, `Evaluator_eval_exact` of `0.1+0.2` +4 %,
+  `factor` of a small number +9 % (1 % in cycles), `Value_as_f64` of a fraction (21 ns
+  to 34 ns), and `x^n` itself 1 to 9 %, for the nearest f64 (a text with a power in it
+  still evaluates faster than before). A power whose rounding is hard to decide takes
+  more: `10^23` 2.3 times, `9007199254740991^-1` 30 times, about 3 µs.
+- **`UERR_NOMEM`** (4) at the end of `UnitErr`; `reg_add`, `reg_add_inv`, `reg_alias`
+  and `reg_spelling` return −1 when they refuse.
+- **`Unit` has a seventh field**, what rounding the factor to an f64 left out.
+- **Six `simd_*` bench rows time `batch_*`**, abaco's functions, where they timed the
+  toolchain's builtins. The difference is 0.2 %. New row `rfft_irfft_1024`.
+- **CI:** GitHub's actions are pinned by commit, as the release action was.
+
+### Added
+
+- **Tests for lines that could be changed with every suite green.** The audit ran 3,286
+  single-line mutants of the source; 1,111 survived, and 268 of those were shown to be
+  real gaps: in the error bounds and later passes of exact evaluation, the 10 s TLS step
+  limit, the JSON reader, the unit aliases and the FFT's edges, among others. `fuzz_dsp`
+  is new, and the other four harnesses reach branches they never did.
+
+### Documentation
+
+- `window_nuttall` is the window with the lowest side lobes (−98 dB, 6 dB an octave).
+  The documents gave the figures of another of Nuttall's.
+- The 2.8.0 entry below says that every twiddle is within 1.13 u and that n ≤ 4 is
+  exact. It is 1.13 u in each part (1.42 u as a complex number), and n ≤ 4 is exact
+  where its sums are. `stddev` is within 1.5 units in the last place, not 1.
+- The pow entries of `docs/sources.md` describe the code of 2.9.0; five citations were
+  missing, and three named the wrong section (C99's pow, RFC 9110 on fragments, RFC
+  9525 on IP addresses).
+
 ## [2.9.0] — 2026-12-23
 
 **Correctly rounded functions, exact evaluation, and errors that say where.**

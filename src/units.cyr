@@ -1,5 +1,5 @@
 # abaco::units — unit conversion engine.
-# 110 built-in units in 19 categories, O(1) hashmap lookup. Symbols match
+# 112 built-in units in 19 categories, O(1) hashmap lookup. Symbols match
 # exactly as written (SI prefixes and b/B are case-significant); names and
 # aliases match case-insensitively. Lookup policy: docs/architecture/003.
 
@@ -9,74 +9,200 @@ enum UnitErr {
     UERR_UNKNOWN;
     UERR_INCOMPAT;
     UERR_CONVERT;
+    UERR_NOMEM;     # 2.9.1: the allocator refused memory
 }
 
 # -- Unit Registry --
 # { units_vec, by_sym (exact-case symbol or spelling -> unit_ptr),
-#   by_low (lowercased name or alias -> unit_ptr, 0 = ambiguous), error }
-struct UnitRegistry { units; by_sym; by_low; err; }
+#   by_low (lowercased name or alias -> unit_ptr, 0 = ambiguous), error,
+#   low_max (bytes in the longest by_low key) }
+struct UnitRegistry { units; by_sym; by_low; err; low_max; }
 
 # Build a fresh registry populated with the built-in units, aliases and
 # spellings. Return value is the UnitRegistry pointer used by
-# UnitRegistry_find / UnitRegistry_convert / UnitRegistry_list.
+# UnitRegistry_find / UnitRegistry_convert / UnitRegistry_list, or 0 when the
+# allocator refuses memory.
 fn UnitRegistry_new() {
-    var r = alloc(32);
+    var r = alloc(40);
+    if (r == 0) { return 0; }
     store64(r, vec_new());
     store64(r + 8, map_new());
     store64(r + 16, map_new());
     store64(r + 24, UERR_NONE);
+    store64(r + 32, 0);
+    if (load64(r) == 0 || load64(r + 8) == 0 || load64(r + 16) == 0) { return 0; }
     reg_populate(r);
     reg_aliases(r);
+    # A unit or key that got no memory leaves UERR_NOMEM behind.
+    if (reg_err(r) != UERR_NONE) { return 0; }
     return r;
 }
 
+#inline
 fn reg_units(r) { return load64(r); }
+#inline
 fn reg_sym(r) { return load64(r + 8); }
+#inline
 fn reg_low(r) { return load64(r + 16); }
+#inline
 fn reg_err(r) { return load64(r + 24); }
+#inline
 fn reg_set_err(r, e) { store64(r + 24, e); return 0; }
 
 # Store a case-insensitive key. A key two different units claim is left
 # ambiguous (value 0), so UnitRegistry_find refuses it rather than answering
 # with whichever unit happened to register last.
 fn _reg_low_set(r, key, u) {
+    if (key == 0) { reg_set_err(r, UERR_NOMEM); return 0 - 1; }
     var low = load64(r + 16);
-    if (map_has(low, key) == 1) {
-        if (map_get(low, key) != u) { map_set(low, key, 0); }
-        return 0;
-    }
-    map_set(low, key, u);
-    return 0;
+    if (map_has(low, key) == 1 && map_get(low, key) != u) { u = 0; }
+    var n = strlen(key);
+    if (n > load64(r + 32)) { store64(r + 32, n); }
+    return _reg_map_set(r, low, key, u);
+}
+
+# map_set that reports a refused allocation instead of ending the program.
+fn _reg_map_set(r, m, key, u) {
+    if (map_set_a(default_alloc(), m, key, u) == 0) { return 0; }
+    reg_set_err(r, UERR_NOMEM);
+    return 0 - 1;
 }
 
 # Shared registry index helper: add unit to vec, its symbol to the exact map
 # and its lowercased name to the case-insensitive map. The symbol is NOT
-# folded: "MW" folded is "mw", which is milliwatt.
+# folded: "MW" folded is "mw", which is milliwatt. A symbol in use goes to the
+# new unit. 0, or -1 with nothing registered when the allocator refuses memory.
 fn _reg_index(r, u, name, symbol) {
-    vec_push(load64(r), u);
-    map_set(load64(r + 8), symbol, u);
-    _reg_low_set(r, str_lower(name), u);
-    return 0;
+    var units = reg_units(r);
+    var sym = reg_sym(r);
+    if (u == 0 || vec_push_a(default_alloc(), units, u) != 0) {
+        reg_set_err(r, UERR_NOMEM);
+        return 0 - 1;
+    }
+    var held = map_get(sym, symbol);
+    var key = symbol;
+    if (held != 0) { key = map_get_key(sym, symbol); }          # the old unit's own, not the caller's
+    if (_reg_map_set(r, sym, symbol, u) == 0) {
+        if (_reg_low_set(r, str_lower(name), u) == 0) { return 0; }
+        if (held == 0) { map_delete(sym, symbol); } else { _reg_map_set(r, sym, key, held); }
+    }
+    vec_pop(units);
+    return 0 - 1;
 }
 
 # Register a linear unit with the given to-base conversion (factor, offset).
+# 0, or -1 with nothing registered: for a null name or symbol, a factor that is 0
+# or not finite, an offset that is not finite, or refused memory.
 fn reg_add(r, name, symbol, category, factor, offset) {
-    _reg_index(r, Unit_new(name, symbol, category, factor, offset), name, symbol);
-    return 0;
+    if (name == 0 || symbol == 0 || _reg_pos_finite(f64_abs(factor)) == 0 || _val_nonfinite(offset) == 1) {
+        return 0 - 1;
+    }
+    return _reg_index(r, Unit_new(name, symbol, category, factor, offset), name, symbol);
 }
 
 # Register a reciprocal unit (base_val = factor / value). Used for L/100km.
+# Returns as reg_add does; the factor must be > 0.
 fn reg_add_inv(r, name, symbol, category, factor) {
-    _reg_index(r, Unit_new_inverse(name, symbol, category, factor), name, symbol);
+    if (name == 0 || symbol == 0 || _reg_pos_finite(factor) == 0) { return 0 - 1; }
+    return _reg_index(r, Unit_new_inverse(name, symbol, category, factor), name, symbol);
+}
+
+# Register a linear unit whose exact factor is (nh + nl) / d: the correctly
+# rounded factor, and in _unit_low what the rounding left out.
+fn _reg_add_dd(r, name, symbol, category, nh, nl, d) {
+    var q = f64_div(nh, d);
+    var p, e = _val_two_prod(q, d);
+    var lo = f64_div(f64_add(f64_sub(f64_sub(nh, p), e), nl), d);
+    var hi = f64_add(q, lo);
+    var u = Unit_new(name, symbol, category, hi, 0);
+    if (u != 0) { store64(u + 48, f64_sub(lo, f64_sub(hi, q))); }
+    return _reg_index(r, u, name, symbol);
+}
+
+# num / den, both exact integers: 0 < num < 2^62, 0 < den < 2^53.
+fn _reg_add_ratio(r, name, symbol, category, num, den) {
+    var nh = f64_from(num);
+    return _reg_add_dd(r, name, symbol, category, nh, f64_from(num - f64_to(nh)), f64_from(den));
+}
+
+# pi / den, pi to 107 bits.
+fn _reg_add_pi(r, name, symbol, category, den) {
+    return _reg_add_dd(r, name, symbol, category, 0x400921FB54442D18, 0x3CA1A62633145C07, f64_from(den));
+}
+
+# 1 when 2^-w < |x| < 2^w (0 for 0, Inf and NaN).
+fn _reg_within(x, w) {
+    var e = ((x >> 52) & 0x7FF) - 1023;
+    if (e >= 0 - w && e < w) { return 1; }
     return 0;
+}
+
+# hi + lo to the nearest f64, ties to even. The low part goes to 45 bits first
+# (Dekker's split): the error of the steps before, near its last bit, would
+# otherwise pick the side at a tie, as at -253.6 C = -424.48 F.
+fn _reg_round(hi, lo) {
+    var c = f64_mul(lo, 0x4070100000000000);         # 2^8 + 1
+    return f64_add(hi, f64_sub(c, f64_sub(c, lo)));
+}
+
+# (fh + fl) / T in double-double (Dekker 1971), T the unit's factor with its low
+# part. |F|, |T| within 2^+-200.
+fn _reg_quot(fh, fl, to_u): (f64, f64) {
+    var th = Unit_factor(to_u);
+    var q = f64_div(fh, th);
+    var p, e = _val_two_prod(q, th);
+    var rem = f64_sub(f64_sub(fh, p), e);
+    rem = f64_add(rem, f64_sub(fl, f64_mul(q, _unit_low(to_u))));
+    return (q, f64_div(rem, th));
+}
+
+# (F / T) / x, rounded once: between a linear and a reciprocal unit. x > 0 and
+# within 2^+-500, so the answer is finite and > 0.
+fn _reg_recip(x, from_u, to_u) {
+    var qh, ql = _reg_quot(Unit_factor(from_u), _unit_low(from_u), to_u);
+    var y = f64_div(qh, x);
+    var p, e = _val_two_prod(y, x);
+    return _reg_round(y, f64_div(f64_add(f64_sub(f64_sub(qh, p), e), ql), x));
+}
+
+# (x + of) * F / T - ot, rounded once: F = fh + fl and T are the units' factors
+# with their low parts, of and ot their offsets. The quotient F / T is formed
+# first, so x * F cannot overflow or underflow on the way. x is finite.
+fn _reg_linear(x, of, fh, fl, to_u) {
+    var qh, ql = _reg_quot(fh, fl, to_u);
+    # s + se = x + of exactly (Knuth's two-sum).
+    var s = f64_add(x, of);
+    var bv = f64_sub(s, x);
+    var se = f64_add(f64_sub(x, f64_sub(s, bv)), f64_sub(of, bv));
+    # Keep s * qh well inside the normal range: 2^+-600 is exact.
+    var back = 0x3FF0000000000000;
+    if (_reg_within(s, 500) == 0) {
+        if (_val_nonfinite(s) == 1) { return f64_mul(s, qh); }
+        var up = 0x6570000000000000;
+        var down = 0x1A70000000000000;
+        if (f64_gt(f64_abs(s), back) == 1) { s = f64_mul(s, down); se = f64_mul(se, down); back = up; }
+        else { s = f64_mul(s, up); se = f64_mul(se, up); back = down; }
+    }
+    var yh, yl = _val_two_prod(s, qh);
+    yl = f64_add(yl, f64_add(f64_mul(s, ql), f64_mul(se, qh)));
+    var ot = Unit_offset(to_u);
+    if (ot == 0) { return f64_mul(_reg_round(yh, yl), back); }
+    yh = f64_mul(yh, back);
+    if (_val_nonfinite(yh) == 1) { return yh; }
+    var z = f64_sub(yh, ot);
+    if (_val_nonfinite(z) == 1) { return z; }
+    bv = f64_sub(z, yh);
+    var ze = f64_sub(f64_sub(yh, f64_sub(z, bv)), f64_add(ot, bv));
+    return _reg_round(z, f64_add(ze, f64_mul(yl, back)));
 }
 
 # Add an alias (e.g. "kph" -> "km/h") that matches in any case. Only for
 # spellings no case variant of which is another unit. No-op if target_sym
-# is unknown.
+# is unknown. 0, or -1 for a null argument or refused memory.
 fn reg_alias(r, alias, target_sym) {
+    if (alias == 0 || target_sym == 0) { return 0 - 1; }
     if (map_has(load64(r + 8), target_sym) == 1) {
-        _reg_low_set(r, str_lower(alias), map_get(load64(r + 8), target_sym));
+        return _reg_low_set(r, str_lower(alias), map_get(load64(r + 8), target_sym));
     }
     return 0;
 }
@@ -84,23 +210,13 @@ fn reg_alias(r, alias, target_sym) {
 # Add an alternate spelling that matches only exactly as written (e.g.
 # "hz" -> "Hz"). For the lowercase form of an SI symbol whose other case
 # variants mean something else ("ml" is millilitre, "ML" is megalitre).
-# Never replaces a registered symbol. No-op if target_sym is unknown.
+# Never replaces a registered symbol. No-op if target_sym is unknown. 0, or -1
+# for a null argument or refused memory.
 fn reg_spelling(r, spelling, target_sym) {
+    if (spelling == 0 || target_sym == 0) { return 0 - 1; }
     var sym = load64(r + 8);
     if (map_has(sym, target_sym) == 1 && map_has(sym, spelling) == 0) {
-        map_set(sym, spelling, map_get(sym, target_sym));
-    }
-    return 0;
-}
-
-# Does the cstring contain any uppercase ASCII byte?
-fn _has_upper(s) {
-    var len = strlen(s);
-    var i = 0;
-    while (i < len) {
-        var c = load8(s + i);
-        if (c >= 65) { if (c <= 90) { return 1; } }
-        i = i + 1;
+        return _reg_map_set(r, sym, spelling, map_get(sym, target_sym));
     }
     return 0;
 }
@@ -110,36 +226,47 @@ fn _has_upper(s) {
 # name or alias ("meters"). Returns 0 for an unknown or ambiguous query.
 fn UnitRegistry_find(r, query) {
     if (query == 0) { return 0; }
-    var sym = reg_sym(r);
+    var u = map_get(reg_sym(r), query);              # never holds a 0
+    if (u != 0) { return u; }
+    # Longer than every key with a plural s: unknown, and never copied.
+    var n = strlen(query);
+    if (n > load64(r + 32) + 1) { return 0; }
+    # Fold and strip in a copy on the stack (through 2.9.0 each such lookup kept
+    # up to twice the query's length of the heap). Only a query past 127 bytes,
+    # where the caller has registered a name about as long, needs memory.
+    var kb[128];
+    var lq = &kb;
+    if (n > 127) {
+        lq = alloc(n + 1);
+        if (lq == 0) { reg_set_err(r, UERR_NOMEM); return 0; }
+    }
+    memcpy(lq, query, n + 1);
+    str_lower_cstr_inplace(lq);
     var low = reg_low(r);
-    if (map_has(sym, query) == 1) { return map_get(sym, query); }
-    # Skip the allocation when query is already lowercase.
-    var lq = query;
-    if (_has_upper(query) == 1) { lq = str_lower(query); }
-    if (map_has(low, lq) == 1) { return map_get(low, lq); }
+    u = map_get_or(low, lq, 0 - 1);                  # 0 is an ambiguous name
+    if (u != 0 - 1) { return u; }
     # Strip one trailing 's' only when 3+ bytes remain, so "ms", "ns" and
     # "Ws" stay unknown instead of becoming a one- or two-letter unit.
-    var lqlen = strlen(lq);
-    if (lqlen > 3 && load8(lq + lqlen - 1) == 115) {
-        var singular = alloc(lqlen);
-        memcpy(singular, lq, lqlen - 1);
-        store8(singular + lqlen - 1, 0);
-        return map_get(low, singular);
+    if (n > 3 && load8(lq + n - 1) == 115) {
+        store8(lq + n - 1, 0);
+        return map_get(low, lq);
     }
     return 0;
 }
 
 # -- List all units in a category --
-# Returns a vec of unit pointers for the given category
+# Returns a vec of unit pointers for the given category, or 0 when the allocator
+# refuses memory.
 fn UnitRegistry_list(r, category) {
     var result = vec_new();
+    if (result == 0) { return 0; }
     var all = load64(r);
     var len = vec_len(all);
     var i = 0;
     while (i < len) {
         var u = vec_get(all, i);
         if (Unit_category(u) == category) {
-            vec_push(result, u);
+            if (vec_push_a(default_alloc(), result, u) != 0) { return 0; }
         }
         i = i + 1;
     }
@@ -152,6 +279,7 @@ fn UnitRegistry_list(r, category) {
 # times that, and -1e-9 K converted to a negative temperature (2.6.0 P(-1)
 # review).
 var UNITS_ABS_ZERO_C = 0xC071126666666678;
+var UNITS_ZERO_K_IN_C = 0xC071126666666666;   # -273.15
 
 # 1 if x is finite and > 0. A reciprocal unit (L/100km) has no meaning for a
 # zero, negative or non-finite amount, and a subnormal one overflows to Inf.
@@ -161,12 +289,16 @@ fn _reg_pos_finite(x) {
 }
 
 # -- Convert value between units --
+# 0.0 when it cannot, with the reason in reg_err(r).
 fn UnitRegistry_convert(r, value, from_str, to_str) {
     reg_set_err(r, UERR_NONE);
     var from_u = UnitRegistry_find(r, from_str);
-    if (from_u == 0) { reg_set_err(r, UERR_UNKNOWN); return f64_from(0); }
-    var to_u = UnitRegistry_find(r, to_str);
-    if (to_u == 0) { reg_set_err(r, UERR_UNKNOWN); return f64_from(0); }
+    var to_u = 0;
+    if (from_u != 0) { to_u = UnitRegistry_find(r, to_str); }
+    if (to_u == 0) {
+        if (reg_err(r) == UERR_NONE) { reg_set_err(r, UERR_UNKNOWN); }
+        return f64_from(0);
+    }
 
     # Check same category
     if (Unit_category(from_u) != Unit_category(to_u)) {
@@ -179,22 +311,44 @@ fn UnitRegistry_convert(r, value, from_str, to_str) {
     # shortcut so "-300 C to C" is refused too. The base unit is Celsius; the
     # 1e-12 margin keeps rounding at the boundary (-459.67 F) from refusing
     # absolute zero itself.
+    var frozen = 0;
     if (Unit_category(from_u) == CAT_TEMPERATURE) {
         var tb = f64_mul(f64_add(value, Unit_offset(from_u)), Unit_factor(from_u));
         if (f64_lt(tb, UNITS_ABS_ZERO_C) == 1) {
             reg_set_err(r, UERR_CONVERT);
             return f64_from(0);
         }
+        frozen = f64_lt(tb, UNITS_ZERO_K_IN_C);
     }
 
     # Same unit shortcut — after the reciprocal-unit domain check, which the
     # first 2.4.9 cut skipped here ("-5 L/100km" to "l/100km" came back -5).
-    if (streq(Unit_symbol(from_u), Unit_symbol(to_u)) == 1) {
+    # The unit itself, not its symbol: two units may be registered under one.
+    if (from_u == to_u) {
         if (Unit_inverse(from_u) == 1 && _reg_pos_finite(value) == 0) {
             reg_set_err(r, UERR_CONVERT);
             return f64_from(0);
         }
         return value;
+    }
+
+    # One rounding. What is left to the general path below: a value that is not
+    # finite, an extreme one for a reciprocal unit, two of those, and a caller's
+    # own factor past 2^+-200.
+    var inv = Unit_inverse(from_u) + Unit_inverse(to_u);
+    var plain = 1;
+    if (_reg_within(Unit_factor(from_u), 200) == 1 && _reg_within(Unit_factor(to_u), 200) == 1) { plain = 0; }
+    if (plain == 0 && inv == 1 && _reg_within(value, 500) == 1 && f64_gt(value, 0) == 1
+        && Unit_offset(from_u) == 0 && Unit_offset(to_u) == 0
+        && f64_gt(Unit_factor(from_u), 0) == 1 && f64_gt(Unit_factor(to_u), 0) == 1) {
+        if (Unit_inverse(to_u) == 1) { return _reg_recip(value, to_u, from_u); }
+        return _reg_recip(value, from_u, to_u);
+    }
+    if (plain == 0 && inv == 0 && _val_nonfinite(value) == 0) {
+        # What the margin let through is absolute zero, rounded: -459.67 F is 0 K
+        # (-5.7e-14 K through 2.9.0).
+        if (frozen == 1) { return _reg_linear(UNITS_ZERO_K_IN_C, 0, 0x3FF0000000000000, 0, to_u); }
+        return _reg_linear(value, Unit_offset(from_u), Unit_factor(from_u), _unit_low(from_u), to_u);
     }
 
     # Convert to base
@@ -251,31 +405,33 @@ fn reg_populate(r) {
     # -- Length (base: meter) --
     reg_add(r, "meter", "m", CAT_LENGTH, f64_from(1), zero);
     reg_add(r, "kilometer", "km", CAT_LENGTH, f64_from(1000), zero);
-    reg_add(r, "centimeter", "cm", CAT_LENGTH, f64_div(f64_from(1), f64_from(100)), zero);
-    reg_add(r, "millimeter", "mm", CAT_LENGTH, f64_div(f64_from(1), f64_from(1000)), zero);
-    reg_add(r, "mile", "mi", CAT_LENGTH, f64_div(f64_from(1609344), f64_from(1000)), zero);
-    reg_add(r, "yard", "yd", CAT_LENGTH, f64_div(f64_from(9144), f64_from(10000)), zero);
-    reg_add(r, "foot", "ft", CAT_LENGTH, f64_div(f64_from(3048), f64_from(10000)), zero);
-    reg_add(r, "inch", "in", CAT_LENGTH, f64_div(f64_from(254), f64_from(10000)), zero);
+    _reg_add_ratio(r, "centimeter", "cm", CAT_LENGTH, 1, 100);
+    _reg_add_ratio(r, "millimeter", "mm", CAT_LENGTH, 1, 1000);
+    _reg_add_ratio(r, "mile", "mi", CAT_LENGTH, 1609344, 1000);
+    _reg_add_ratio(r, "yard", "yd", CAT_LENGTH, 9144, 10000);
+    _reg_add_ratio(r, "foot", "ft", CAT_LENGTH, 3048, 10000);
+    _reg_add_ratio(r, "inch", "in", CAT_LENGTH, 254, 10000);
     reg_add(r, "nautical_mile", "nmi", CAT_LENGTH, f64_from(1852), zero);
 
     # -- Mass (base: kilogram) --
     reg_add(r, "kilogram", "kg", CAT_MASS, f64_from(1), zero);
-    reg_add(r, "gram", "g", CAT_MASS, f64_div(f64_from(1), f64_from(1000)), zero);
-    reg_add(r, "milligram", "mg", CAT_MASS, f64_div(f64_from(1), f64_from(1000000)), zero);
+    _reg_add_ratio(r, "gram", "g", CAT_MASS, 1, 1000);
+    _reg_add_ratio(r, "milligram", "mg", CAT_MASS, 1, 1000000);
     # 1 lb = 0.45359237 kg exactly; oz = lb/16, st = 14 lb.
-    reg_add(r, "pound", "lb", CAT_MASS, f64_div(f64_from(45359237), f64_from(100000000)), zero);
-    reg_add(r, "ounce", "oz", CAT_MASS, f64_div(f64_from(45359237), f64_from(1600000000)), zero);
+    _reg_add_ratio(r, "pound", "lb", CAT_MASS, 45359237, 100000000);
+    _reg_add_ratio(r, "ounce", "oz", CAT_MASS, 45359237, 1600000000);
     # "ton" is the metric tonne (1000 kg). The US short ton (2000 lb) and the UK
     # long ton (2240 lb) are their own units, by name only (2.4.10).
     reg_add(r, "ton", "t", CAT_MASS, f64_from(1000), zero);
-    reg_add(r, "short_ton", "short_ton", CAT_MASS, f64_div(f64_from(90718474), f64_from(100000)), zero);
-    reg_add(r, "long_ton", "long_ton", CAT_MASS, f64_div(f64_from(10160469088), f64_from(10000000)), zero);
-    reg_add(r, "stone", "st", CAT_MASS, f64_div(f64_from(635029318), f64_from(100000000)), zero);
+    _reg_add_ratio(r, "short_ton", "short_ton", CAT_MASS, 90718474, 100000);
+    _reg_add_ratio(r, "long_ton", "long_ton", CAT_MASS, 10160469088, 10000000);
+    _reg_add_ratio(r, "stone", "st", CAT_MASS, 635029318, 100000000);
 
     # -- Temperature (base: celsius) --
     reg_add(r, "celsius", "C", CAT_TEMPERATURE, f64_from(1), zero);
-    reg_add(r, "fahrenheit", "F", CAT_TEMPERATURE, f64_div(f64_from(5), f64_from(9)), f64_neg(f64_from(32)));
+    _reg_add_ratio(r, "fahrenheit", "F", CAT_TEMPERATURE, 5, 9);
+    var degf = map_get(reg_sym(r), "F");
+    if (degf != 0) { store64(degf + 32, f64_from(0 - 32)); }
     reg_add(r, "kelvin", "K", CAT_TEMPERATURE, f64_from(1), f64_neg(f64_div(f64_from(27315), f64_from(100))));
 
     # -- Time (base: second) --
@@ -291,56 +447,53 @@ fn reg_populate(r) {
     reg_add(r, "kilobyte", "kB", CAT_DATASIZE, f64_from(1000), zero);
     reg_add(r, "megabyte", "MB", CAT_DATASIZE, f64_from(1000000), zero);
     reg_add(r, "gigabyte", "GB", CAT_DATASIZE, f64_from(1000000000), zero);
-    reg_add(r, "terabyte", "TB", CAT_DATASIZE, f64_mul(f64_from(1000000), f64_from(1000000)), zero);
+    reg_add(r, "terabyte", "TB", CAT_DATASIZE, f64_from(1000000000000), zero);
     reg_add(r, "kibibyte", "KiB", CAT_DATASIZE, f64_from(1024), zero);
     reg_add(r, "mebibyte", "MiB", CAT_DATASIZE, f64_from(1048576), zero);
     reg_add(r, "gibibyte", "GiB", CAT_DATASIZE, f64_from(1073741824), zero);
 
-    reg_add(r, "tebibyte", "TiB", CAT_DATASIZE, f64_mul(f64_from(1073741824), f64_from(1024)), zero);
-    var pb = f64_mul(f64_mul(f64_from(1000000), f64_from(1000000)), f64_from(1000));
-    reg_add(r, "petabyte", "PB", CAT_DATASIZE, pb, zero);
-    var pib = f64_mul(f64_mul(f64_from(1048576), f64_from(1048576)), f64_from(1024));
-    reg_add(r, "pebibyte", "PiB", CAT_DATASIZE, pib, zero);
+    reg_add(r, "tebibyte", "TiB", CAT_DATASIZE, f64_from(1099511627776), zero);
+    reg_add(r, "petabyte", "PB", CAT_DATASIZE, f64_from(1000000000000000), zero);
+    reg_add(r, "pebibyte", "PiB", CAT_DATASIZE, f64_from(1125899906842624), zero);
 
     # -- Speed (base: m/s) --
     reg_add(r, "meters_per_second", "m/s", CAT_SPEED, f64_from(1), zero);
-    var kmh = f64_div(f64_from(1), f64_div(f64_from(36), f64_from(10)));
-    reg_add(r, "kilometers_per_hour", "km/h", CAT_SPEED, kmh, zero);
-    reg_add(r, "miles_per_hour", "mph", CAT_SPEED, f64_div(f64_from(44704), f64_from(100000)), zero);
-    reg_add(r, "knot", "kn", CAT_SPEED, f64_div(f64_from(1852), f64_from(3600)), zero);
-    reg_add(r, "feet_per_second", "ft/s", CAT_SPEED, f64_div(f64_from(3048), f64_from(10000)), zero);
-    reg_add(r, "yards_per_second", "yd/s", CAT_SPEED, f64_div(f64_from(9144), f64_from(10000)), zero);
+    _reg_add_ratio(r, "kilometers_per_hour", "km/h", CAT_SPEED, 10, 36);
+    _reg_add_ratio(r, "miles_per_hour", "mph", CAT_SPEED, 44704, 100000);
+    _reg_add_ratio(r, "knot", "kn", CAT_SPEED, 1852, 3600);
+    _reg_add_ratio(r, "feet_per_second", "ft/s", CAT_SPEED, 3048, 10000);
+    _reg_add_ratio(r, "yards_per_second", "yd/s", CAT_SPEED, 9144, 10000);
 
     # -- Area (base: sq meter) --
     reg_add(r, "square_meter", "m2", CAT_AREA, f64_from(1), zero);
     reg_add(r, "square_kilometer", "km2", CAT_AREA, f64_from(1000000), zero);
     reg_add(r, "hectare", "ha", CAT_AREA, f64_from(10000), zero);
-    reg_add(r, "square_foot", "ft2", CAT_AREA, f64_div(f64_from(9290304), f64_from(100000000)), zero);
-    reg_add(r, "square_inch", "in2", CAT_AREA, f64_div(f64_from(64516), f64_from(100000000)), zero);
+    _reg_add_ratio(r, "square_foot", "ft2", CAT_AREA, 9290304, 100000000);
+    _reg_add_ratio(r, "square_inch", "in2", CAT_AREA, 64516, 100000000);
     # International acre = 43560 ft2.
-    reg_add(r, "acre", "ac", CAT_AREA, f64_div(f64_from(40468564224), f64_from(10000000)), zero);
+    _reg_add_ratio(r, "acre", "ac", CAT_AREA, 40468564224, 10000000);
 
     # -- Volume (base: liter) --
     reg_add(r, "liter", "L", CAT_VOLUME, f64_from(1), zero);
-    reg_add(r, "milliliter", "mL", CAT_VOLUME, f64_div(f64_from(1), f64_from(1000)), zero);
+    _reg_add_ratio(r, "milliliter", "mL", CAT_VOLUME, 1, 1000);
     # US liquid gallon = 231 in3 = 3.785411784 L; qt, pt, cup, tbsp and tsp
     # are gal/4, /8, /16, /256 and /768.
-    reg_add(r, "gallon", "gal", CAT_VOLUME, f64_div(f64_from(3785411784), f64_from(1000000000)), zero);
-    reg_add(r, "quart", "qt", CAT_VOLUME, f64_div(f64_from(946352946), f64_from(1000000000)), zero);
-    reg_add(r, "pint", "pt", CAT_VOLUME, f64_div(f64_from(473176473), f64_from(1000000000)), zero);
-    reg_add(r, "cup", "cup", CAT_VOLUME, f64_div(f64_from(473176473), f64_from(2000000000)), zero);
-    reg_add(r, "tablespoon", "tbsp", CAT_VOLUME, f64_div(f64_from(1478676478125), f64_from(100000000000000)), zero);
-    reg_add(r, "teaspoon", "tsp", CAT_VOLUME, f64_div(f64_from(492892159375), f64_from(100000000000000)), zero);
+    _reg_add_ratio(r, "gallon", "gal", CAT_VOLUME, 3785411784, 1000000000);
+    _reg_add_ratio(r, "quart", "qt", CAT_VOLUME, 946352946, 1000000000);
+    _reg_add_ratio(r, "pint", "pt", CAT_VOLUME, 473176473, 1000000000);
+    _reg_add_ratio(r, "cup", "cup", CAT_VOLUME, 473176473, 2000000000);
+    _reg_add_ratio(r, "tablespoon", "tbsp", CAT_VOLUME, 1478676478125, 100000000000000);
+    _reg_add_ratio(r, "teaspoon", "tsp", CAT_VOLUME, 492892159375, 100000000000000);
 
     # -- Energy (base: joule) --
     reg_add(r, "joule", "J", CAT_ENERGY, f64_from(1), zero);
     reg_add(r, "kilojoule", "kJ", CAT_ENERGY, f64_from(1000), zero);
-    reg_add(r, "calorie", "cal", CAT_ENERGY, f64_div(f64_from(4184), f64_from(1000)), zero);
+    _reg_add_ratio(r, "calorie", "cal", CAT_ENERGY, 4184, 1000);
     reg_add(r, "kilocalorie", "kcal", CAT_ENERGY, f64_from(4184), zero);
     reg_add(r, "watt_hour", "Wh", CAT_ENERGY, f64_from(3600), zero);
     reg_add(r, "kilowatt_hour", "kWh", CAT_ENERGY, f64_from(3600000), zero);
     # International Table BTU.
-    reg_add(r, "btu", "BTU", CAT_ENERGY, f64_div(f64_from(105505585262), f64_from(100000000)), zero);
+    _reg_add_ratio(r, "btu", "BTU", CAT_ENERGY, 105505585262, 100000000);
     reg_add(r, "megajoule", "MJ", CAT_ENERGY, f64_from(1000000), zero);
 
     # -- Pressure (base: pascal) --
@@ -350,16 +503,16 @@ fn reg_populate(r) {
     reg_add(r, "atmosphere", "atm", CAT_PRESSURE, f64_from(101325), zero);
     # psi = lbf / in2. mmHg is the conventional 13.5951 g/cm3 x 9.80665 m/s2
     # x 1 mm; torr is atm/760. They differ in the 7th digit.
-    reg_add(r, "psi", "psi", CAT_PRESSURE, f64_div(f64_from(44482216152605), f64_from(6451600000)), zero);
-    reg_add(r, "mmhg", "mmHg", CAT_PRESSURE, f64_div(f64_from(133322387415), f64_from(1000000000)), zero);
-    reg_add(r, "torr", "torr", CAT_PRESSURE, f64_div(f64_from(101325), f64_from(760)), zero);
+    _reg_add_ratio(r, "psi", "psi", CAT_PRESSURE, 44482216152605, 6451600000);
+    _reg_add_ratio(r, "mmhg", "mmHg", CAT_PRESSURE, 133322387415, 1000000000);
+    _reg_add_ratio(r, "torr", "torr", CAT_PRESSURE, 101325, 760);
 
     # -- Angle (base: radian) --
     reg_add(r, "radian", "rad", CAT_ANGLE, f64_from(1), zero);
-    reg_add(r, "degree", "deg", CAT_ANGLE, f64_div(0x400921FB54442D18, f64_from(180)), zero);
-    reg_add(r, "gradian", "grad", CAT_ANGLE, f64_div(0x400921FB54442D18, f64_from(200)), zero);
-    reg_add(r, "arcminute", "arcmin", CAT_ANGLE, f64_div(0x400921FB54442D18, f64_from(10800)), zero);
-    reg_add(r, "arcsecond", "arcsec", CAT_ANGLE, f64_div(0x400921FB54442D18, f64_from(648000)), zero);
+    _reg_add_pi(r, "degree", "deg", CAT_ANGLE, 180);
+    _reg_add_pi(r, "gradian", "grad", CAT_ANGLE, 200);
+    _reg_add_pi(r, "arcminute", "arcmin", CAT_ANGLE, 10800);
+    _reg_add_pi(r, "arcsecond", "arcsec", CAT_ANGLE, 648000);
 
     # -- Frequency (base: hertz) --
     reg_add(r, "hertz", "Hz", CAT_FREQUENCY, f64_from(1), zero);
@@ -367,29 +520,28 @@ fn reg_populate(r) {
     reg_add(r, "megahertz", "MHz", CAT_FREQUENCY, f64_from(1000000), zero);
     reg_add(r, "gigahertz", "GHz", CAT_FREQUENCY, f64_from(1000000000), zero);
     # 1 BPM = 1/60 Hz — lets "120 bpm to Hz" work via the registry.
-    reg_add(r, "beats_per_minute", "bpm", CAT_FREQUENCY, f64_div(f64_from(1), f64_from(60)), zero);
+    _reg_add_ratio(r, "beats_per_minute", "bpm", CAT_FREQUENCY, 1, 60);
 
     # -- Force (base: newton) --
     reg_add(r, "newton", "N", CAT_FORCE, f64_from(1), zero);
     reg_add(r, "kilonewton", "kN", CAT_FORCE, f64_from(1000), zero);
     # lbf = lb x standard gravity (9.80665 m/s2).
-    reg_add(r, "pound_force", "lbf", CAT_FORCE, f64_div(f64_from(44482216152605), f64_from(10000000000000)), zero);
-    reg_add(r, "dyne", "dyn", CAT_FORCE, f64_div(f64_from(1), f64_from(100000)), zero);
-    reg_add(r, "kilogram_force", "kgf", CAT_FORCE, f64_div(f64_from(980665), f64_from(100000)), zero);
+    _reg_add_ratio(r, "pound_force", "lbf", CAT_FORCE, 44482216152605, 10000000000000);
+    _reg_add_ratio(r, "dyne", "dyn", CAT_FORCE, 1, 100000);
+    _reg_add_ratio(r, "kilogram_force", "kgf", CAT_FORCE, 980665, 100000);
 
     # -- Power (base: watt) --
     reg_add(r, "watt", "W", CAT_POWER, f64_from(1), zero);
     reg_add(r, "kilowatt", "kW", CAT_POWER, f64_from(1000), zero);
     reg_add(r, "megawatt", "MW", CAT_POWER, f64_from(1000000), zero);
-    # Mechanical horsepower, 550 ft lbf/s = 745.69987158227022 W. The 16-digit
-    # ratio rounds to the same double as the exact value.
-    reg_add(r, "horsepower", "hp", CAT_POWER, f64_div(f64_from(7456998715822702), f64_from(10000000000000)), zero);
-    reg_add(r, "milliwatt", "mW", CAT_POWER, f64_div(f64_from(1), f64_from(1000)), zero);
+    # Mechanical horsepower, 550 ft lbf/s = 745.69987158227022 W exactly.
+    _reg_add_ratio(r, "horsepower", "hp", CAT_POWER, 74569987158227022, 100000000000000);
+    _reg_add_ratio(r, "milliwatt", "mW", CAT_POWER, 1, 1000);
 
     # -- Fuel economy (base: km/L) --
     reg_add(r, "kilometers_per_liter", "km/L", CAT_FUELECONOMY, f64_from(1), zero);
     # mpg = 1.609344 km / 3.785411784 L.
-    reg_add(r, "miles_per_gallon", "mpg", CAT_FUELECONOMY, f64_div(f64_from(1609344000), f64_from(3785411784)), zero);
+    _reg_add_ratio(r, "miles_per_gallon", "mpg", CAT_FUELECONOMY, 1609344000, 3785411784);
     reg_add_inv(r, "liters_per_100km", "L/100km", CAT_FUELECONOMY, f64_from(100));
 
     # -- Density (base: kg/m3) --
@@ -397,24 +549,23 @@ fn reg_populate(r) {
     reg_add(r, "gram_per_cubic_centimeter", "g/cm3", CAT_DENSITY, f64_from(1000), zero);
     reg_add(r, "gram_per_milliliter", "g/mL", CAT_DENSITY, f64_from(1000), zero);
     reg_add(r, "kilogram_per_liter", "kg/L", CAT_DENSITY, f64_from(1000), zero);
-    var lbft3 = f64_div(f64_from(453592370000), f64_from(28316846592));
-    reg_add(r, "pound_per_cubic_foot", "lb/ft3", CAT_DENSITY, lbft3, zero);
+    _reg_add_ratio(r, "pound_per_cubic_foot", "lb/ft3", CAT_DENSITY, 453592370000, 28316846592);
 
     # -- Luminosity (base: lux) --
     reg_add(r, "lux", "lx", CAT_LUMINOSITY, f64_from(1), zero);
-    reg_add(r, "foot_candle", "fc", CAT_LUMINOSITY, f64_div(f64_from(100000000), f64_from(9290304)), zero);
+    _reg_add_ratio(r, "foot_candle", "fc", CAT_LUMINOSITY, 100000000, 9290304);
     reg_add(r, "lumen_per_square_meter", "lm/m2", CAT_LUMINOSITY, f64_from(1), zero);
     reg_add(r, "phot", "ph", CAT_LUMINOSITY, f64_from(10000), zero);
 
     # -- Viscosity (base: Pa-s) --
     reg_add(r, "pascal_second", "Pas", CAT_VISCOSITY, f64_from(1), zero);
-    reg_add(r, "millipascal_second", "mPas", CAT_VISCOSITY, f64_div(f64_from(1), f64_from(1000)), zero);
-    reg_add(r, "poise", "P", CAT_VISCOSITY, f64_div(f64_from(1), f64_from(10)), zero);
-    reg_add(r, "centipoise", "cP", CAT_VISCOSITY, f64_div(f64_from(1), f64_from(1000)), zero);
+    _reg_add_ratio(r, "millipascal_second", "mPas", CAT_VISCOSITY, 1, 1000);
+    _reg_add_ratio(r, "poise", "P", CAT_VISCOSITY, 1, 10);
+    _reg_add_ratio(r, "centipoise", "cP", CAT_VISCOSITY, 1, 1000);
 
     # -- Pitch (base: semitone, 12-TET) --
     reg_add(r, "semitone", "semi", CAT_PITCH, f64_from(1), zero);
-    reg_add(r, "cent", "cent", CAT_PITCH, f64_div(f64_from(1), f64_from(100)), zero);
+    _reg_add_ratio(r, "cent", "cent", CAT_PITCH, 1, 100);
     reg_add(r, "octave", "oct", CAT_PITCH, f64_from(12), zero);
 
     return 0;

@@ -15,8 +15,11 @@
 
 1. `NULL` → not found.
 2. Exact hit in `reg_sym`.
-3. Else lowercase the query (only if it has uppercase, to skip the alloc) and
-   hit `reg_low`.
+3. Else a query more than one byte longer than the longest `reg_low` key is not
+   found; any other is lowercased in a 128-byte buffer on the stack and looked
+   up in `reg_low`. Only a query past 127 bytes, possible when the caller has
+   registered a name about that long, takes memory from the heap (2.9.1; before,
+   every such lookup kept a copy or two).
 4. Else, if the lowercased query ends in `s` (ASCII 115) and at least three
    bytes remain without it, strip the `s` and retry `reg_low` — the plural
    fallback (`"meters"` → `"meter"`, `"tonnes"` → `"tonne"`).
@@ -57,7 +60,11 @@ when no other case variant of it is a different unit. Left out on purpose:
 ## Consequences
 
 - A new unit's symbol goes to `reg_sym` and its name to `reg_low` — `reg_add`
-  does both; don't `map_set` a map directly. A new alias goes through
+  does both; don't `map_set` a map directly. It returns −1, with nothing
+  registered, for a null name or symbol, a factor that is 0 or not finite (for
+  `reg_add_inv`, not > 0), an offset that is not finite, or refused memory
+  (2.9.1). A symbol already in use
+  goes to the new unit, and the old one keeps its name. A new alias goes through
   `reg_alias` (any case) or, for a lowercase SI spelling, `reg_spelling`
   (exact case). Never add an alias whose case variants include another unit.
 - The plural strip is byte-naive (`"gauss"` would try `"gaus"`); it only
@@ -66,3 +73,24 @@ when no other case variant of it is a different unit. Left out on purpose:
 - Regression coverage: `test_units.tcyr::test_lookup_policy`,
   `test_registry_integrity`, `test_hashmap_collisions` (LOW-9b), and
   `fuzz_units` (`"<letter>s"` never resolves).
+
+## One rounding (2.9.1)
+
+A conversion between two linear units is `(x + o₁)·F₁/F₂ − o₂`, and most factors are
+no f64 (0.3048, 5/9, π/180). Each built-in unit is registered by its exact ratio
+(`_reg_add_ratio`, `_reg_add_pi`), and `_unit_low` holds what rounding the factor
+left out, so the pair carries about 106 bits. `_reg_linear` forms the quotient
+first, in double-double, and rounds once at the end:
+
+- the result is the f64 nearest to the exact one, or, where it is subnormal, at
+  most one unit off. A temperature above about 1e30 that would be a tie but for
+  its offset rounds to even, one unit off: nothing kept is that small;
+- `x·F₁` cannot overflow or underflow on the way (1e308 km is 6.2e307 mi);
+- a unit registered through `reg_add` has a plain f64 factor and a low part of 0:
+  its conversions are as good as that factor;
+- an offset is its f64, with no low part, so the kelvin's is the f64 nearest to
+  273.15. That keeps 273.15 K at 0 °C and 32 °F, and not at −2.3e-14 °C, and it
+  leaves every conversion from or to K off by the 2.3e-14 that this f64 is low (4.1e-14
+  in °F) before the rounding: 762 K is 911.9300000000001 °F and 300 K is
+  26.850000000000023 °C. That is one unit at most for a result of 256 or more, and many
+  units for one near 0.

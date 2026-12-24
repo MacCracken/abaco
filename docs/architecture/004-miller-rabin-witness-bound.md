@@ -11,6 +11,10 @@ probabilistic — but only within a proven range.
 - The entire `i64` range is *n* < 9.22 × 10¹⁸ — comfortably inside that bound.
   So for any `i64`, the test gives the exact answer with zero error probability.
 
+- Since 2.9.1 `is_prime` returns early where n is below ψ_k and has passed the first
+  k witnesses. Those eight bounds are range guarantees of the same kind, and each
+  comparison is strict: ψ_k itself is composite and passes.
+
 **The hard constraint**: the witness set's correctness is a *range* guarantee.
 The set covers all of `u64` too (< 1.85 × 10¹⁹ ≪ ψ₁₂), but if `is_prime` is
 ever widened past ψ₁₂ — to `u128` or bignum — the current witnesses are **no

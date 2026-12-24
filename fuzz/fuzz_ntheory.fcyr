@@ -45,6 +45,8 @@ fn _fz_rand() {
 
 fn _fz_u(m) {
     var r = _fz_rand();
+    # The low bits of an LCG repeat; see fuzz_ai.fcyr.
+    r = r ^ (r >> 32);
     if (r < 0) { r = 0 - r; }
     return r % m;
 }
@@ -396,7 +398,7 @@ fn main() {
                 if (ip != tp) {
                     _fz_puts("DIVERGENCE n="); print_num(n);
                     _fz_puts(" is_prime="); print_num(ip);
-                    _fz_puts(" trial="); println(tp);
+                    _fz_puts(" trial="); print_num(tp); println("");
                     sys_exit(1);
                 }
             }

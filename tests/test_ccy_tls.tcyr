@@ -714,7 +714,7 @@ fn main() {
     # everything below. A step cut short is a network failure, AI_ERR_HTTP
     # (through the first 2.4.12 cut it was AI_ERR_TLS). ---------------------
     var silent = _timed_child("silent server, default deadline",
-      _url("localhost", load64(raw + RAW_SILENT * 16 + 8), ""), FX_CA, 0, AI_ERR_HTTP, 9000, 25000);
+      _url("localhost", load64(raw + RAW_SILENT * 16 + 8), ""), FX_CA, 0, AI_ERR_HTTP, 9000, 14000);
 
     # --- threaded, in a cold child (before this process touches TLS) --------
     var mp = sys_fork();
@@ -856,7 +856,19 @@ fn main() {
     assert_eq(_fetch("localhost", pg, "/badcl", FX_CA), AI_ERR_HTTP, "non-numeric Content-Length refused");
     assert_eq(_fetch("localhost", pg, "/fold", FX_CA), AI_ERR_HTTP, "obs-fold refused");
     assert_eq(_fetch("localhost", pg, "/big", FX_CA), AI_ERR_HTTP, "Content-Length over 64 KB refused");
+    # The head's 'a's fill the response buffer from byte 24 on; a longer run of
+    # them in the heap than 65536 - 24 is one written past its end.
+    var from = alloc(16);
     assert_eq(_fetch("localhost", pg, "/bighead", FX_CA), AI_ERR_HTTP, "head over 64 KB refused");
+    var upto = alloc(16);
+    var run = 0;
+    var longest = 0;
+    while (from < upto) {
+        if (load8(from) == 97) { run = run + 1; } else { run = 0; }
+        if (run > longest) { longest = run; }
+        from = from + 1;
+    }
+    assert_eq(longest, CCY_TLS_RESP_CAP - 24, "the response buffer is filled and nothing is written past it");
     assert_eq(_fetch("localhost", pg, "/frag", FX_CA), AI_ERR_HTTP, "a response in > 32 records refused");
     assert_eq(_fetch("localhost", pg, "/split", FX_CA), 0, "a response across four records accepted");
     assert_eq(_fetch("localhost", pg, "/badjson", FX_CA), AI_ERR_CURRENCY, "a framed non-JSON body: currency error");

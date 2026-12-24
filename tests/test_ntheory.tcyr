@@ -306,6 +306,64 @@ fn test_is_prime_pseudoprimes() {
     return 0;
 }
 
+# The bounds below which fewer witnesses are proven enough (OEIS A014233), and the
+# numbers around each: at the bound itself the next witness is needed.
+fn test_is_prime_bounds() {
+    var bounds = "2047,1373653,25326001,3215031751,2152302898747,3474749660383,341550071728321,3825123056546413051,";
+    # Next prime above, last prime below: from sympy.
+    var above = "2053,1373677,25326023,3215031767,2152302898771,"
+        + "3474749660401,341550071728361,3825123056546413057,";
+    var below = "2039,1373639,25325981,3215031749,2152302898729,"
+        + "3474749660329,341550071728289,3825123056546412979,";
+    var i = 0;
+    while (i < 8) {
+        assert_eq(is_prime(_csv_at(bounds, i)), 0, "a strong pseudoprime to the first bases");
+        assert_eq(is_prime(_csv_at(above, i)), 1, "the next prime");
+        assert_eq(is_prime(_csv_at(below, i)), 1, "the prime before");
+        i = i + 1;
+    }
+    # Trial division alone answers to 17^2, and 5, 7, 11, 13 are primes themselves.
+    var n = 0;
+    var count = 0;
+    var bad = 0;
+    while (n < 2000) {
+        var d = 2;
+        var want = n >= 2;
+        while (d * d <= n) { if (n % d == 0) { want = 0; } d = d + 1; }
+        if (is_prime(n) != want) { bad = bad + 1; }
+        count = count + want;
+        n = n + 1;
+    }
+    assert_eq(bad, 0, "0..1999 as by trial division");
+    assert_eq(count, 303, "303 primes below 2000");
+    return 0;
+}
+
+# factor(n) is 0 when the allocator refuses memory; through 2.9.0 it crashed.
+fn test_factor_refused() {
+    var n = 0;
+    var f = 0;
+    while (f == 0 && n < 20) {
+        var a = test_allocator();
+        alloc_push(a);
+        test_allocator_fail_after(a, n);
+        f = factor(9223372036854775807);
+        alloc_pop();
+        if (f == 0) { n = n + 1; }
+    }
+    assert(n > 0 && f != 0, "0 until no allocation is refused");
+    assert_eq(vec_len(f), 7, "7^2 * 73 * 127 * 337 * 92737 * 649657");
+    var a = test_allocator();
+    alloc_push(a);
+    test_allocator_fail_after(a, 0);
+    var t = totient(9223372036854775807);
+    var d = num_divisors(9200527969062830400);
+    alloc_pop();
+    assert_eq(t, 7713001620195508224, "totient needs no memory");
+    assert_eq(d, 161280, "nor num_divisors; the most an i64 has");
+    return 0;
+}
+
 # ---- 2.6.0: modular arithmetic, integer roots, multiplicative functions ----
 
 # The first 30 values of each function, from OEIS (A008683 mu, A000005 tau,
@@ -360,6 +418,11 @@ fn test_multiplicative_tables() {
     assert_eq(is_ok(pt), 0, "12 has no primitive root");
     pt, pv = primitive_root(1);
     assert_eq(is_ok(pt), 0, "primitive_root(1) is Err");
+    # Refused before the search, which would not end in a lifetime.
+    pt, pv = primitive_root(4611686018427387904);
+    assert_eq(is_ok(pt), 0, "2^62 has none");
+    pt, pv = primitive_root(9223372036854775805);
+    assert_eq(is_ok(pt), 0, "nor 2^63 - 3 = 5 * 23 * 53301701 * 1504703107");
     return 0;
 }
 
@@ -434,6 +497,12 @@ fn test_crt() {
     store64(&ms, 0);
     t, v = crt(&rs, &ms, 2);
     assert_eq(is_ok(t), 0, "a modulus of 0: Err");
+    store64(&ms, 5); store64(&ms + 8, 0);
+    t, v = crt(&rs, &ms, 2);
+    assert_eq(is_ok(t), 0, "a second modulus of 0: Err");
+    store64(&ms + 8, 0 - 7);
+    t, v = crt(&rs, &ms, 2);
+    assert_eq(is_ok(t), 0, "a second modulus of -7: Err");
     return 0;
 }
 
@@ -473,6 +542,16 @@ fn test_jacobi() {
 fn test_integer_roots() {
     var t, v = isqrt(9223372036854775807);
     assert_eq(v, 3037000499, "isqrt(2^63 - 1)");
+    # The f64 estimate is one too high here, and one of either k must be corrected.
+    t, v = isqrt(9223372030926249000);
+    assert_eq(v, 3037000498, "isqrt(3037000499^2 - 1)");
+    t, v = iroot(9223372030926249000, 2);
+    assert_eq(v, 3037000498, "iroot(3037000499^2 - 1, 2)");
+    t, v = iroot(9223372030926249001, 2);
+    assert_eq(v, 3037000499, "iroot(3037000499^2, 2)");
+    t, v = iroot(9223358842721533950, 3);
+    assert_eq(v, 2097150, "iroot(2097151^3 - 1, 3)");
+    assert_eq(is_perfect_power(2305843009213693952), 1, "2^61 is a perfect power, by k = 61 only");
     t, v = isqrt(0 - 1);
     assert_eq(is_ok(t), 0, "isqrt(-1) is Err");
     t, v = iroot(9223372036854775807, 3);
@@ -619,6 +698,8 @@ fn main() {
     test_binomial();
     test_abaco_binomial();
     test_is_prime_pseudoprimes();
+    test_is_prime_bounds();
+    test_factor_refused();
     test_top_of_i64();
     test_factor_rho();
     test_multiplicative_tables();

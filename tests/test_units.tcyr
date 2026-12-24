@@ -342,6 +342,19 @@ fn test_category_roundtrip(r) {
     assert_eq(category_from_str("DATA_SIZE"), CAT_DATASIZE, "DATA_SIZE");
     assert_eq(category_from_str("Fuel Economy"), CAT_FUELECONOMY, "Fuel Economy");
     assert_eq(category_from_str("nonsense"), 0 - 1, "unknown category");
+    assert_eq(category_from_str("weight"), CAT_MASS, "weight");
+    assert_eq(category_from_str("temp"), CAT_TEMPERATURE, "temp");
+    assert_eq(category_from_str("data"), CAT_DATASIZE, "data");
+    assert_eq(category_from_str("velocity"), CAT_SPEED, "velocity");
+    assert_eq(category_from_str("freq"), CAT_FREQUENCY, "freq");
+    assert_eq(category_from_str("wattage"), CAT_POWER, "wattage");
+    assert_eq(category_from_str("fuel"), CAT_FUELECONOMY, "fuel");
+    assert_eq(category_from_str("mpg"), CAT_FUELECONOMY, "mpg");
+    assert_eq(category_from_str("light"), CAT_LUMINOSITY, "light");
+    assert_eq(category_from_str("illuminance"), CAT_LUMINOSITY, "illuminance");
+    assert_eq(category_from_str("semitones"), CAT_PITCH, "semitones");
+    assert_eq(category_from_str("cents"), CAT_PITCH, "cents");
+    assert_streq(category_name(UNIT_CATEGORY_COUNT), category_name(0 - 1), "no category past the last");
     return 0;
 }
 
@@ -377,6 +390,262 @@ fn test_tons_and_absolute_zero(r) {
     assert_eq(reg_err(r), UERR_CONVERT, "-1e-9 K refused (was accepted)");
     UnitRegistry_convert(r, f64_div(f64_from(0 - 5), f64_from(10000000000)), "K", "C");
     assert_eq(reg_err(r), UERR_CONVERT, "-5e-10 K refused (was accepted)");
+    return 0;
+}
+
+# One rounding, of the exact quotient of the units (through 2.9.0, two or three:
+# 41 % of random conversions missed the nearest f64). Expected bits from Python's
+# Fraction.
+fn exactly(r, x, a, b, want, what) {
+    assert_eq(UnitRegistry_convert(r, x, a, b), want, what);
+    assert_eq(reg_err(r), UERR_NONE, what);
+    return 0;
+}
+
+fn test_one_rounding(r) {
+    var one = f64_from(1);
+    exactly(r, one, "ft", "in", f64_from(12), "1 ft = 12 in (was 12.000000000000002)");
+    exactly(r, one, "g", "mg", f64_from(1000), "1 g = 1000 mg");
+    exactly(r, one, "N", "dyn", f64_from(100000), "1 N = 100000 dyn");
+    exactly(r, one, "mi", "in", f64_from(63360), "1 mi = 63360 in");
+    exactly(r, one, "kgf", "dyn", f64_from(980665), "1 kgf = 980665 dyn");
+    exactly(r, one, "gal", "tsp", f64_from(768), "1 gal = 768 tsp");
+    exactly(r, one, "atm", "torr", f64_from(760), "1 atm = 760 torr");
+    exactly(r, one, "ac", "ft2", f64_from(43560), "1 ac = 43560 ft2");
+    exactly(r, one, "short_ton", "lb", f64_from(2000), "1 short ton = 2000 lb");
+    exactly(r, f64_from(180), "deg", "rad", 0x400921FB54442D18, "180 deg is the nearest f64 to pi");
+    exactly(r, f64_from(19), "m", "mi", 0x3F882DC5904C8EC6, "19 m = 0.011806052652509346 mi");
+    # The way through the base unit neither overflows nor underflows.
+    exactly(r, 0x7FE1CCF385EBC8A0, "km", "mi", 0x7FD61F1DD1790205, "1e308 km (was Inf mi)");
+    exactly(r, 0x7FE1CCF385EBC8A0, "short_ton", "t", 0x7FE025FF24316C28, "1e308 short tons (was Inf t)");
+    exactly(r, 1, "cup", "mL", 0xED, "the smallest f64, 5e-324 cup = 1.17e-321 mL (was 0)");
+    # Reciprocal units too.
+    exactly(r, f64_from(7), "L/100km", "km/L", 0x402C924924924925, "7 L/100km = 14.285714285714286 km/L");
+    exactly(r, f64_from(30), "mpg", "L/100km", 0x401F5CA8641FDB97, "30 mpg = 7.840486111111111 L/100km");
+    exactly(r, f64_from(8), "L/100km", "mpg", 0x403D66DDDDDDDDDE, "8 L/100km = 29.401822916666667 mpg");
+    # Temperatures, offsets included.
+    exactly(r, f64_from(37), "C", "F", 0x4058A66666666666, "37 C = 98.6 F");
+    exactly(r, 0x4058A66666666666, "F", "C", f64_from(37), "98.6 F = 37 C");
+    exactly(r, 0x4035800000000000, "C", "K", 0x40726A6666666666, "21.5 C = 294.65 K");
+    exactly(r, 0xC06FB33333333333, "C", "F", 0xC07A87AE147AE148, "-253.6 C, a tie, goes to even: -424.48 F");
+    exactly(r, f64_from(0 - 40), "F", "C", f64_from(0 - 40), "-40 F = -40 C");
+    exactly(r, 0xC07CBAB851EB851F, "F", "K", 0, "-459.67 F = 0 K (was -5.7e-14 K)");
+    exactly(r, 0xC071126666666666, "C", "K", 0, "-273.15 C = 0 K");
+    # Past 2^500 the value is scaled on the way, its offset with it.
+    exactly(r, 0x6126C2D4256FFCC3, "F", "C", 0x61194A410D2718D9, "1e160 F = 5.555555555555556e159 C");
+    exactly(r, 0x6126C2D4256FFCC3, "K", "C", 0x6126C2D4256FFCC3, "1e160 K = 1e160 C");
+    exactly(r, 0x601DD55745CBB7ED, "K", "F", 0x602AD99B586A8BEF, "1e155 K = 1.8e155 F");
+    exactly(r, 0x601DD55745CBB7ED, "F", "K", 0x601092F7988D9F12, "1e155 F = 5.555555555555556e154 K");
+    exactly(r, 0x5F30000000000000, "C", "F", 0x5F3CCCCCCCCCCCCD, "2^500 C");
+    exactly(r, 0x7FE1CCF385EBC8A0, "C", "F", 0x7FF0000000000000, "1e308 C is past the largest f64 in F");
+    exactly(r, 0x7FE1CCF385EBC8A0, "K", "F", 0x7FF0000000000000, "and so is 1e308 K");
+    # What is not finite, or has no finite result, passes through as IEEE says.
+    exactly(r, 0x7FF0000000000000, "km", "m", 0x7FF0000000000000, "Inf km = Inf m");
+    exactly(r, 0x7FE1CCF385EBC8A0, "km", "mm", 0x7FF0000000000000, "1e308 km is past the largest f64 in mm");
+    exactly(r, 0, "km", "mi", 0, "0 km = 0 mi");
+    assert_eq(_val_is_nan(UnitRegistry_convert(r, 0x7FF8000000000000, "km", "m")), 1, "NaN km is NaN m");
+    var own = UnitRegistry_new();
+    reg_add(own, "far down", "fdn", CAT_LENGTH, one, 0xFFEE42D130773B76);
+    reg_add(own, "far up", "fup", CAT_LENGTH, one, 0x7FEE42D130773B76);
+    exactly(own, 0xFFEE42D130773B76, "fdn", "m", 0xFFF0000000000000, "an offset that takes the value past the range");
+    exactly(own, 0x7FEE42D130773B76, "fup", "m", 0x7FF0000000000000, "and one that does so upwards");
+    exactly(own, 0x7FEE42D130773B76, "fup", "ft", 0x7FF0000000000000, "in feet too");
+    exactly(own, 0x7FEE42D130773B76, "m", "fdn", 0x7FF0000000000000, "and so does the offset of the unit asked for");
+    exactly(own, 0xFFEE42D130773B76, "m", "fup", 0xFFF0000000000000, "downwards too");
+    return 0;
+}
+
+# Every alias and spelling, written out: a wrong target (gramme = kg) passed
+# every suite through 2.9.0. Aliases match in any case, spellings only as written.
+fn each_pair(r, s, folds) {
+    var key = alloc(64);
+    var sym = alloc(64);
+    var n = 0;
+    while (load8(s) != 0) {
+        var i = 0;
+        while (load8(s) != 61) { store8(key + i, load8(s)); s = s + 1; i = i + 1; }     # =
+        store8(key + i, 0);
+        s = s + 1;
+        i = 0;
+        while (load8(s) != 124) { store8(sym + i, load8(s)); s = s + 1; i = i + 1; }    # |
+        store8(sym + i, 0);
+        s = s + 1;
+        finds(r, key, sym, key);
+        if (folds == 1) {
+            store8(key, load8(key) & 0xDF);
+            finds(r, key, sym, key);
+        }
+        n = n + 1;
+    }
+    return n;
+}
+
+fn test_every_alias(r) {
+    var aliases = "mi=mi|yd=yd|ft=ft|in=in|nmi=nmi|lb=lb|oz=oz|st=st|min=min|hr=hr|wk=wk|yr=yr|mph=mph|"
+        + "ft/s=ft/s|yd/s=yd/s|ac=ac|gal=gal|qt=qt|pt=pt|tbsp=tbsp|tsp=tsp|kcal=kcal|atm=atm|"
+        + "deg=deg|grad=grad|arcmin=arcmin|arcsec=arcsec|lbf=lbf|dyn=dyn|kgf=kgf|hp=hp|mpg=mpg|"
+        + "lb/ft3=lb/ft3|fc=fc|semi=semi|oct=oct|bpm=bpm|bpms=bpm|beats_per_min=bpm|"
+        + "semitones=semi|cents=cent|octaves=oct|degc=C|degf=F|centigrade=C|metre=m|"
+        + "kilometre=km|centimetre=cm|millimetre=mm|feet=ft|inches=in|kilogramme=kg|gramme=g|"
+        + "lbs=lb|pounds=lb|ounces=oz|tonne=t|short ton=short_ton|us ton=short_ton|"
+        + "long ton=long_ton|imperial ton=long_ton|kph=km/h|kmh=km/h|kmph=km/h|knots=kn|"
+        + "seconds=s|sec=s|minutes=min|hours=hr|hrs=hr|days=d|weeks=wk|years=yr|yrs=yr|litre=L|"
+        + "litres=L|millilitre=mL|millilitres=mL|gallons=gal|quarts=qt|pints=pt|cups=cup|"
+        + "tablespoons=tbsp|teaspoons=tsp|joules=J|kilojoules=kJ|calories=cal|"
+        + "kilocalories=kcal|pascals=Pa|atmospheres=atm|bars=bar|radians=rad|degrees=deg|"
+        + "hertz=Hz|km per liter=km/L|km per litre=km/L|hectares=ha|acres=ac|sq m=m2|sq km=km2|"
+        + "sq ft=ft2|square meter=m2|square metre=m2|square meters=m2|square metres=m2|"
+        + "square kilometer=km2|square kilometre=km2|square kilometers=km2|"
+        + "square kilometres=km2|square feet=ft2|meters per second=m/s|metres per second=m/s|"
+        + "meters/second=m/s|metres/second=m/s|kilometers per hour=km/h|"
+        + "kilometres per hour=km/h|miles per hour=mph|miles per gallon=mpg|";
+    var spellings = "c=C|f=F|k=K|l=L|ml=mL|j=J|kj=kJ|wh=Wh|kwh=kWh|pa=Pa|kpa=kPa|hz=Hz|khz=kHz|ghz=GHz|"
+        + "n=N|w=W|kw=kW|km/l=km/L|l/100km=L/100km|g/ml=g/mL|kg/l=kg/L|cp=cP|pas=Pas|mpas=mPas|";
+    assert_eq(each_pair(r, aliases, 1), 118, "aliases");
+    assert_eq(each_pair(r, spellings, 0), 24, "spellings");
+    return 0;
+}
+
+fn test_lookup_keeps_no_memory(r) {
+    var long = alloc(4001);
+    memset(long, 120, 4000);
+    store8(long + 4000, 0);
+    var before = alloc_used();
+    var i = 0;
+    while (i < 1000) {
+        UnitRegistry_convert(r, f64_from(5), "Kilometers", "METER");
+        UnitRegistry_find(r, long);
+        UnitRegistry_find(r, "nonexistents");
+        i = i + 1;
+    }
+    assert_eq(alloc_used() - before, 0, "folded, plural and unknown names keep no memory");
+    assert_eq(UnitRegistry_find(r, long), 0, "4000 bytes: unknown");
+    return 0;
+}
+
+# A caller's own units.
+fn test_custom_units() {
+    var r = UnitRegistry_new();
+    var n = vec_len(reg_units(r));
+    var f = f64_from(2);
+    assert_eq(reg_add(r, 0, "zed", CAT_LENGTH, f, 0), 0 - 1, "no name");
+    assert_eq(reg_add(r, "zed", 0, CAT_LENGTH, f, 0), 0 - 1, "no symbol");
+    assert_eq(reg_add(r, "zed", "zed", CAT_LENGTH, 0, 0), 0 - 1, "factor 0 (converted to Inf and NaN)");
+    assert_eq(reg_add(r, "zed", "zed", CAT_LENGTH, 0x7FF0000000000000, 0), 0 - 1, "factor Inf");
+    assert_eq(reg_add(r, "zed", "zed", CAT_LENGTH, 0x7FF8000000000000, 0), 0 - 1, "factor NaN");
+    assert_eq(reg_add(r, "zed", "zed", CAT_LENGTH, f, 0x7FF0000000000000), 0 - 1, "offset Inf");
+    assert_eq(reg_add_inv(r, "zed", "zed", CAT_FUELECONOMY, 0), 0 - 1, "reciprocal, factor 0");
+    assert_eq(reg_alias(r, 0, "m"), 0 - 1, "no alias");
+    assert_eq(reg_spelling(r, "zz", 0), 0 - 1, "no target");
+    assert_eq(vec_len(reg_units(r)), n, "nothing was registered");
+    unknown(r, "zed", "nor can it be found");
+    assert_eq(reg_add(r, "smoot", "smt", CAT_LENGTH, 0x3FFB3B645A1CAC08, 0), 0, "1.702 m");
+    exactly(r, f64_from(1), "smoots", "m", 0x3FFB3B645A1CAC08, "smoots -> m");
+    assert_eq(reg_add(r, "depth", "dpt", CAT_LENGTH, f64_neg(f), 0), 0, "a unit that counts the other way");
+    exactly(r, f64_from(5), "dpt", "meter", f64_from(0 - 10), "5 depth = -10 m");
+    assert_eq(reg_add(r, "backward", "bwd", CAT_FUELECONOMY, f64_neg(f), 0), 0, "and one beside L/100km");
+    UnitRegistry_convert(r, f64_from(5), "bwd", "L/100km");
+    assert_eq(reg_err(r), UERR_CONVERT, "-10 km/L is no amount of fuel");
+    assert_eq(reg_spelling(r, "km", "m"), 0, "a spelling that is a symbol already");
+    finds(r, "km", "km", "km is still km");
+    UnitRegistry_convert(r, f, "km", "nosuch");
+    assert_eq(reg_err(r), UERR_UNKNOWN, "an unknown target");
+    # A symbol in use goes to the new unit; the old one keeps its name. Two units
+    # with one symbol are still two.
+    assert_eq(reg_add(r, "rod", "m", CAT_LENGTH, f, 0), 0, "symbol m again");
+    exactly(r, f64_from(1), "rod", "meter", f, "1 rod = 2 meters (was 1: the symbols are equal)");
+    # A name two units claim is refused, whichever came last.
+    assert_eq(reg_add(r, "Smoot", "smt2", CAT_LENGTH, f, 0), 0, "a second smoot");
+    unknown(r, "smoot", "ambiguous name");
+    unknown(r, "smoots", "and its plural");
+    finds(r, "smt", "smt", "the symbols still work");
+    # A name past the 128 bytes a lookup folds on the stack.
+    var big = alloc(301);
+    memset(big, 81, 300);
+    store8(big + 300, 0);
+    assert_eq(reg_add(r, big, "big", CAT_LENGTH, f, 0), 0, "a name of 300 bytes");
+    finds(r, big, "big", "is found");
+    # Factors whose quotient overflows take the plain path.
+    assert_eq(reg_add(r, "huge", "hug", CAT_LENGTH, 0x7E37E43C8800759C, 0), 0, "1e300 m");
+    exactly(r, f64_from(1), "hug", "meter", 0x7E37E43C8800759C, "1 huge = 1e300 m");
+    return 0;
+}
+
+# Each allocation in turn is refused. Through 2.9.0 every one was a SIGSEGV or
+# ended the program.
+fn test_refused_allocations() {
+    var a = test_allocator();
+    var n = 0;
+    var r = 0;
+    while (r == 0 && n < 5000) {
+        a = test_allocator();
+        alloc_push(a);
+        test_allocator_fail_after(a, n);
+        r = UnitRegistry_new();
+        alloc_pop();
+        if (r == 0) { n = n + 1; }
+    }
+    assert(r != 0 && n > 300, "UnitRegistry_new is 0 until nothing is refused");
+    assert_eq(vec_len(reg_units(r)), 112, "and then complete");
+    # Registering: all or nothing.
+    r = UnitRegistry_new();
+    n = 0;
+    var rc = 0 - 1;
+    while (rc != 0 && n < 50) {
+        a = test_allocator();
+        alloc_push(a);
+        test_allocator_fail_after(a, n);
+        rc = reg_add(r, "Custom", "cus", CAT_LENGTH, f64_from(3), 0);
+        alloc_pop();
+        if (rc != 0) {
+            assert_eq(vec_len(reg_units(r)), 112, "refused: no unit");
+            unknown(r, "cus", "refused: no symbol");
+            unknown(r, "custom", "refused: no name");
+            n = n + 1;
+        }
+    }
+    assert(rc == 0 && n > 0, "registered in the end");
+    finds(r, "customs", "cus", "and found");
+    # A symbol in use: a refusal leaves the old unit, and nothing of the caller's.
+    var used = alloc(8);
+    n = 0;
+    rc = 0 - 1;
+    while (rc != 0 && n < 50) {
+        memcpy(used, "m", 2);
+        a = test_allocator();
+        alloc_push(a);
+        test_allocator_fail_after(a, n);
+        rc = reg_add(r, "Other metre", used, CAT_LENGTH, f64_from(3), 0);
+        alloc_pop();
+        if (rc != 0) {
+            memcpy(used, "?", 2);
+            exactly(r, f64_from(5000), "m", "km", f64_from(5), "refused: m is the metre");
+            n = n + 1;
+        }
+    }
+    assert(rc == 0 && n > 1, "and in the end the new unit's");
+    exactly(r, f64_from(5000), "m", "km", f64_from(15), "with its factor");
+    var big = alloc(301);
+    memset(big, 81, 300);
+    store8(big + 300, 0);
+    reg_add(r, big, "big", CAT_LENGTH, f64_from(2), 0);
+    a = test_allocator();
+    alloc_push(a);
+    test_allocator_fail_after(a, 0);
+    var v = UnitRegistry_convert(r, f64_from(5), "kilometers", "meter");
+    var e = reg_err(r);
+    var lost = UnitRegistry_convert(r, f64_from(5), big, "meter");
+    var lost_err = reg_err(r);
+    var list = UnitRegistry_list(r, CAT_LENGTH);
+    var u1 = Unit_new("a", "a", CAT_LENGTH, f64_from(1), 0);
+    var u2 = Unit_new_inverse("a", "a", CAT_LENGTH, f64_from(1));
+    var cr = ConversionResult_new(f64_from(1), "m", f64_from(1), "m");
+    var cy = Currency_new("USD", "US dollar", "$");
+    alloc_pop();
+    assert_eq(v, f64_from(5000), "a conversion needs no memory");
+    assert_eq(e, UERR_NONE, "nor reports any refused");
+    assert(lost == 0 && lost_err == UERR_NOMEM, "a query past 127 bytes does: UERR_NOMEM");
+    assert(list == 0 && u1 == 0 && u2 == 0 && cr == 0 && cy == 0, "constructors and list answer 0");
     return 0;
 }
 
@@ -430,6 +699,11 @@ fn main() {
     test_lookup_policy(r);
     test_category_roundtrip(r);
     test_tons_and_absolute_zero(r);
+    test_one_rounding(r);
+    test_every_alias(r);
+    test_lookup_keeps_no_memory(r);
+    test_custom_units();
+    test_refused_allocations();
     # Propagate failure to the process exit code. assert_summary() RETURNS
     # _assert_fail; discarding it and returning 0 made a red suite exit 0, and
     # CI gates on the exit code — so failures shipped green (fixed 2.4.4).

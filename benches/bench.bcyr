@@ -1,5 +1,4 @@
 # abaco benchmarks
-# Parity with rust-old/benches/benchmarks.rs (ported modules only)
 
 include "lib/syscalls.cyr"
 include "lib/alloc.cyr"
@@ -435,6 +434,14 @@ fn _bench_rfft_1024() {
     return 0;
 }
 
+# irfft overwrites its bins, so each pass is an rfft and an irfft; take
+# rfft_1024 away for the inverse alone.
+fn _bench_rfft_irfft_1024() {
+    rfft(_bench_fft_x, _bench_fft_re, _bench_fft_im, 1024, _bench_fft_tw, 1024);
+    irfft(_bench_fft_re, _bench_fft_im, _bench_fft_out, 1024, _bench_fft_tw, 1024);
+    return 0;
+}
+
 fn _bench_stft_frame_1024() {
     stft_frame(_bench_fft_x, 1024, 0, _bench_fft_w, 1024, _bench_fft_re, _bench_fft_im, _bench_fft_tw, 1024);
     return 0;
@@ -625,6 +632,10 @@ fn run_dsp_benches() {
     bench_run(b, &_bench_rfft_1024, BENCH_ITERS);
     bench_report(b);
 
+    b = bench_new("rfft_irfft_1024");
+    bench_run(b, &_bench_rfft_irfft_1024, BATCH_ITERS);
+    bench_report(b);
+
     b = bench_new("stft_frame_1024");
     bench_run(b, &_bench_stft_frame_1024, BENCH_ITERS);
     bench_report(b);
@@ -777,17 +788,17 @@ fn batch2_init() {
 
 # SIMD batch benchmarks
 fn _bench_simd_add_4096() {
-    f64v_add(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
+    batch_add(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
     return 0;
 }
 
 fn _bench_simd_mul_4096() {
-    f64v_mul(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
+    batch_mul(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
     return 0;
 }
 
 fn _bench_simd_sub_4096() {
-    f64v_sub(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
+    batch_sub(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
     return 0;
 }
 
@@ -799,17 +810,17 @@ fn _bench_batch_mac_4096() {
 }
 
 fn _bench_simd_div_4096() {
-    f64v_div(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
+    batch_div(_batch_dst, _batch_buf, _batch_buf2, BATCH_SIZE);
     return 0;
 }
 
 fn _bench_simd_sqrt_4096() {
-    f64v_sqrt(_batch_dst, _batch_buf, BATCH_SIZE);
+    batch_sqrt(_batch_dst, _batch_buf, BATCH_SIZE);
     return 0;
 }
 
 fn _bench_simd_abs_4096() {
-    f64v_abs(_batch_dst, _batch_buf, BATCH_SIZE);
+    batch_abs(_batch_dst, _batch_buf, BATCH_SIZE);
     return 0;
 }
 

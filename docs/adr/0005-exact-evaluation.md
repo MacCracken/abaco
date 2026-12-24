@@ -44,9 +44,10 @@ function table, so the grammar and the error codes cannot drift apart.
   proof. An expression built to differ by less would be answered as if equal;
   none that comes from ordinary use is known to.
 - **What is not that close, and still open, is `ABACO_ERR_UNDECIDED`** with the
-  value 0, never a guess. In practice: a number past 2^(2^40) with something
-  still to be done to it, numbers past 2^±2200 beside an equality, and `isprime`
-  of an integer past 3317044064679887385961980 that has no small factor.
+  value 0, never a guess. In practice: a number past 2^(2^40), or near or below
+  2^(−2^40), with something still to be done to it, numbers past 2^±2200 beside an equality, `isprime`
+  of an integer past 3317044064679887385961980 that has no small factor, and a
+  text that takes more work than the limit below.
 - **A variable is the f64 it holds**, exactly: `x` set to the f64 0.1 is
   0.1000000000000000055…, while the text `0.1` is one tenth.
 - **What is no real number is as in `Evaluator_eval`**, with `ABACO_ERR_NONE`:
@@ -69,11 +70,34 @@ twins, `_eval_hyper` and its cost go.
 - The bundle grows by `src/real.cyr`: about 2,000 lines, with its own naturals,
   because the stdlib's big integer is 256 bits wide.
 - An everyday expression costs 5–60 µs, and one that needs the last pass about
-  1 ms. The worst text found within the 1,024-token cap takes about 0.5 s
-  ([audit](../audit/2026-12-23-exact-evaluation-audit.md)).
+  1 ms. A text written to be slow is stopped by the work limit (below) after about
+  2 s.
 - Each Evaluator that is used this way keeps its own arenas, about 100 KB and up
   to ~1.6 MB for the heaviest text tried. They are made on first use and rewound,
   not grown, by later evaluations.
 - Every new function needs both forms: one on f64s, and one on these numbers.
 - The reference that checks it (Python integers and MPFR at 12,000 bits) lives
   outside the repository; `tests/test_eval_exact.tcyr` pins its answers.
+
+## Update — 2.9.1: a limit on the work, and stricter bounds
+
+- **Work.** The 2.9.0 review took 0.5 s for the worst case; the 2.9.1 one wrote
+  texts within the same caps that ran for 10 s, and one for 210 s. Every limb
+  product, quotient step, gcd round and factored integer now counts towards 2·10⁹
+  units, tested inside every loop whose length depends on the text, after which
+  the evaluation is `ABACO_ERR_UNDECIDED`. A count rather than a clock: a text must
+  not be answered on one machine and refused on another. The series for π and ln 2
+  are not counted, because whether they run depends on what was evaluated before.
+- **The convention needs its numbers in range.** An equality is accepted only when
+  the numbers met on the way stay below 2^2200, the range the last pass allows
+  for. Past it, 1,100 bits below the smallest number is not 1,100 bits below the
+  difference: `floor((10^2100-1)/10^2100)` was 1 (it is 0) and is now undecided.
+  What a function forms on the way counts too: the square inside `asinh` or `stddev`
+  is past it from about 10^331 on. So does the power of five of a literal with 948
+  decimal places or more (fewer beside a large integer part). Only a choice that rests
+  on an equality is refused; the sums and functions of such numbers are answered.
+- **Bounds.** Far numbers (past 2^(2^40)) keep a proven end, or are undecided;
+  through 2.9.0 a few came out as ±Inf or 0 with no error, and two functions of a
+  fraction just above 2^(−2^40) crashed or never ended.
+- **`floor` of a number past 2^2200** that is not known to a unit is a ball around it,
+  not undecided: `floor(exp(10000))` is +Inf, as `exp(10000)` is.

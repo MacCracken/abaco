@@ -41,9 +41,10 @@ No Cargo, no Rust, no Python — the entire toolchain is Cyrius.
 
 - **Prefix naming for struct-like types** — `Evaluator_eval`,
   `UnitRegistry_find`. Match the existing conventions.
-- **One-line doc comment on every publicly-intended fn** — verified
-  by `cyrius doc --check`. Skip trivial accessors and `_`-prefixed
-  private helpers.
+- **One-line doc comment on every publicly-intended fn.** Skip trivial
+  accessors and `_`-prefixed private helpers. `cyrius doc --check` lists
+  candidates; it sees only the line directly above a fn, so a comment
+  followed by a constant or an attribute counts as missing.
 - **Hex bit-patterns for f64 constants** — use `_` separators for
   readability: `0x4009_21FB_5444_2D18` (π). See `src/dsp.cyr`.
 - **No task-narration comments** — `# Ported from rust-old` etc.

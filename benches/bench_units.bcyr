@@ -1,5 +1,4 @@
 # abaco units benchmarks
-# Parity with rust-old unit_conversion, unit_lookup, unit_conversion_ext, registry_creation
 
 include "lib/syscalls.cyr"
 include "lib/alloc.cyr"

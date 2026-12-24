@@ -1,5 +1,4 @@
 # abaco::dsp — DSP math primitives: windows, interpolation, dB/MIDI, SIMD batch ops.
-# Requires Cyrius 4.10.2+ (transcendentals, SIMD, stdlib math utilities).
 
 # -- Constants (as f64 bit patterns) --
 # TAU = 2 * pi = 6.283185307179586
@@ -63,9 +62,16 @@ fn sanitize_sample(s) {
 # -- RMS of two values --
 # rms(a, b) = sqrt((a^2 + b^2) / 2) = hypot(a, b) / sqrt(2). Through 2.4.8 this
 # squared first, so it overflowed to +Inf above ~1.3e154 and flushed to 0 below
-# ~1e-154; hypot scales by the larger leg first (CHANGELOG 2.4.9).
+# ~1e-154; hypot scales by the larger leg first (CHANGELOG 2.4.9). hypot is up
+# to sqrt(2) times the RMS, so near DBL_MAX it overflows where the RMS, never
+# above max(|a|, |b|), does not: through 2.9.0 (1.5e308, 1.5e308) was +Inf. That
+# case runs again on halves, dividing by sqrt(2), whose double is the one that
+# keeps (DBL_MAX, DBL_MAX) at DBL_MAX.
 fn f64_rms2(a, b) {
-    return f64_mul(f64_hypot(a, b), DSP_FRAC_1_SQRT2);
+    var r = f64_mul(f64_hypot(a, b), DSP_FRAC_1_SQRT2);
+    if (r != 0x7FF0_0000_0000_0000) { return r; }
+    var h = f64_div(f64_hypot(f64_mul(a, F64_HALF), f64_mul(b, F64_HALF)), F64_SQRT2);
+    return f64_add(h, h);
 }
 
 # f64_hypot, f64_trunc, f64_fract, f64_sign — now provided by stdlib math.cyr
@@ -229,16 +235,14 @@ fn equal_power_crossfade(t, out_a, out_b) {
 # SIMD batch operations over flat f64 arrays
 # ================================================================
 #
-# The f64v_* builtins step two lanes at a time with no scalar tail, so for an
-# odd n they read one element past every input and WRITE one past dst (Cyrius
-# 6.6.12, x86 and aarch64 alike). Through 2.4.8 every wrapper passed n straight
-# through: heap corruption from a valid call — a 441-sample buffer is 10 ms at
-# 44.1 kHz — and SIGSEGV when the buffer ended at a page boundary. Each wrapper
-# now runs the builtin on the even prefix, finishes an odd last element in
-# scalar code with the same rounding, and returns at once for n <= 0. None of
-# them allocates (batch_scale and batch_mac did, n * 8 bytes per call, never
-# freed). Aliasing dst with an input is fine: every element is read before it
-# is written. (CHANGELOG 2.4.9.)
+# Each wrapper runs its f64v_* builtin, two lanes at a time, on the even prefix,
+# finishes an odd last element in scalar code with the same rounding, and
+# returns at once for n <= 0. The builtins had no tail of their own through at
+# least Cyrius 6.6.12: an odd n read one element past every input and wrote one
+# past dst (CHANGELOG 2.4.9). The pinned toolchain's have one; the wrappers do
+# not rely on it. None of them allocates. dst may be one of the inputs. One that partly
+# overlaps an input is not supported: two elements are written at a time, over
+# some that are still to be read.
 
 # Batch add: dst[i] = a[i] + b[i] for n elements
 fn batch_add(dst, a, b, n) {
@@ -492,11 +496,12 @@ fn window_blackman_periodic(n, size) {
 # (Abramowitz & Stegun 9.6.12), summed until a term no longer moves the sum.
 # Through 2.4.8 it stopped after a fixed 29 terms, which is only enough for
 # |x| below ~17: I0(50) came out 9% low and I0(100) five orders of magnitude
-# low, so every Kaiser window with beta past ~20 was wrong — and Kaiser's own
-# design rule gives beta ~21 for 60 dB of stop-band (CHANGELOG 2.4.9). The
-# terms peak near k = |x|/2 and then fall geometrically; the cap is far above
-# the ~360 terms the overflow point (|x| ~ 713) needs. Past that I0 is +Inf, so
-# a Kaiser beta above ~700 gives Inf / Inf = NaN.
+# low, so every Kaiser window with beta past ~20 was wrong (CHANGELOG 2.4.9);
+# Kaiser's design rule, beta = 0.1102 (A - 8.7) for A > 50 dB of stop-band,
+# gets there at about 190 dB. The terms peak near k = |x|/2 and then fall
+# geometrically; the cap is far above the ~470 terms the overflow point
+# (|x| ~ 714) needs. Past that I0 is +Inf, so a Kaiser beta above ~714 gives
+# Inf / Inf = NaN.
 fn _bessel_i0(x) {
     if (f64_eq(x, x) == 0) { return x; }
     var sum = f64_from(1);
@@ -532,11 +537,14 @@ fn _win_kaiser_fill_d(dst, size, d, beta) {
     var inv_denom = f64_div(DSP_ONE, _bessel_i0(beta));
     var df = f64_from(d);
     var i = 0;
-    while (i < size) {
+    while (i + i <= d) {
         # _win_kaiser_num_d inlined, with f64(d) hoisted: the same arithmetic.
+        # w(d - i) has the same bits, and is outside a periodic window for i = 0.
         var x = f64_div(f64_from(i + (i - d)), df);
         var arg = f64_mul(beta, f64_sqrt(f64_sub(DSP_ONE, f64_mul(x, x))));
-        store64(dst + i * 8, f64_mul(_bessel_i0(arg), inv_denom));
+        var v = f64_mul(_bessel_i0(arg), inv_denom);
+        store64(dst + i * 8, v);
+        if (d - i < size) { store64(dst + (d - i) * 8, v); }
         i = i + 1;
     }
     return 0;
@@ -583,8 +591,10 @@ fn window_kaiser_periodic_fill(dst, size, beta) {
 # theta = 2 pi n / d, is written in the centred phase phi = theta - pi, where
 # cos(k theta) = (-1)^k cos(k phi), so every term is added.
 enum WinCosSum {
-    # Nuttall, 4 terms, continuous first derivative: -93 dB side lobes, falling
-    # 18 dB/octave (Nuttall 1981; scipy.signal.windows.nuttall).
+    # Nuttall, 4 terms, the lowest side lobes: -98 dB, falling 6 dB/octave, with
+    # ends of 0.00036 (Nuttall 1981; Heinzel's Nuttall4c, as
+    # scipy.signal.windows.nuttall). Not his window with a continuous first
+    # derivative, which this comment described through 2.9.0.
     WIN_NUTTALL_A0 = 0x3FD7_44ED_047A_B904;   # 0.3635819
     WIN_NUTTALL_A1 = 0x3FDF_4EAF_251C_193B;   # 0.4891775
     WIN_NUTTALL_A2 = 0x3FC1_7C17_A893_31A1;   # 0.1365995
@@ -617,7 +627,7 @@ fn _win_cos_sum(n, d, a0, a1, a2, a3, a4) {
     return s;
 }
 
-# Nuttall (4-term, continuous first derivative), symmetric and periodic.
+# Nuttall (4-term, -98 dB), symmetric and periodic.
 fn window_nuttall(n, size) {
     if (_win_outside(n, size) == 1) { return f64_from(0); }
     if (size == 1) { return DSP_ONE; }
@@ -850,7 +860,10 @@ fn _win_enbw_run(w, n, e): (f64, i64) {
     var sw = f64_add(s, c);
     var q2 = f64_add(q, qc);
     var ss = f64_mul(sw, sw);
-    return (f64_div(f64_mul(f64_from(n), q2), ss), _win_sound(q2) & _win_sound(ss));
+    # nq is the largest of the three. Through 2.9.0 it was not looked at, and a
+    # periodic Hann window of 8 times 3.3e153 had a bandwidth of +Inf.
+    var nq = f64_mul(f64_from(n), q2);
+    return (f64_div(nq, ss), _win_sound(q2) & _win_sound(ss) & _win_sound(nq));
 }
 
 # Equivalent noise bandwidth, in bins: n * sum(w^2) / sum(w)^2. 1 for the
@@ -884,14 +897,15 @@ fn _win_scallop_run(w, n, e): (f64, i64) {
         im, ic = _win_kadd(im, ic, f64_mul(x, f64_sin(th)));
         i = i + 1;
     }
-    var sw = f64_add(s, c);
+    var sw = f64_abs(f64_add(s, c));
     var half = ganita_f64_hypot(f64_add(re, rc), f64_add(im, ic));
     return (f64_neg(amplitude_to_db(f64_div(half, sw))), _win_sound(sw) & _win_sound(half));
 }
 
 # Scalloping loss, in dB (positive): how far a tone half a bin off centre falls
-# below one on it, -20 log10(|sum w(k) e^(-i pi k / n)| / sum w(k)). 3.92 dB for
-# the rectangular window, 1.42 for periodic Hann.
+# below one on it, -20 log10(|sum w(k) e^(-i pi k / n)| / |sum w(k)|). 3.92 dB
+# for the rectangular window, 1.42 for periodic Hann, whatever the window's sign
+# (through 2.9.0 an inverted one gave +Inf).
 fn window_scalloping_loss(w, n) {
     if (n < 1) { return 0x7FF8_0000_0000_0000; }
     var r, ok = _win_scallop_run(w, n, 0);
@@ -992,7 +1006,8 @@ fn _bq_trig(f0, fs, t, half) {
 # the doubles cannot hold the margin: f0 within ~1e-8 fs of 0 or fs/2, a
 # gain past ~450 dB, or a huge q put a pole on or past the circle, and
 # through 2.7.0 those came back Ok (2.8.0 P(-1) review). f0 past ~2.86e307
-# is refused too, as 2 pi f0 overflows.
+# is refused only for a low-pass or high-pass with f0 <= 3fs/8, whose half
+# angles come from 2 pi f0, which overflows.
 # 1 - cos(w0) and 1 + cos(w0) are formed as 2 sin^2(w0/2) and 2 cos^2(w0/2),
 # which do not cancel when f0 is near 0 or near fs/2 (on the angles of
 # _bq_trig). The poles still sit near
@@ -1212,7 +1227,8 @@ fn biquad_process(c, state, src, dst, n) {
 # table serves every size up to tn. No globals, no allocation.
 # Error: with twiddles within mu of exact, ||X^ - X|| / ||X|| is at most
 # log2(n) eta / (1 - log2(n) eta), eta = mu + gamma_4 (sqrt 2 + mu)
-# (Higham 2002, ch. 24), about 6.7 u log2 n for u = 2^-53.
+# (Higham 2002, ch. 24), about 7.1 u log2 n for u = 2^-53 and the table's
+# mu = 1.42 u (tn to 2^17; 1.50 u at 2^20).
 
 # 1 for a power of two n >= 1.
 fn _fft_pow2(n) {
@@ -1221,44 +1237,13 @@ fn _fft_pow2(n) {
     return 1;
 }
 
-# (cos, sin) of 2 pi k / tn for 0 <= k < tn / 2, tn a power of two. The angle
-# is reduced to its octant first: with o = tn / 8, cos and sin are taken only
-# of (pi/4) (j / o) for j in [0, o], where j / o is exact and the argument
-# rounds once, and the octant's symmetry places them. So every twiddle is
-# within about an ulp, the quarter turn is exactly (0, 1), and the eighth
-# turn is sqrt(1/2) on both sides, which keeps the table symmetric.
-fn _fft_twiddle(k, tn): (f64, f64) {
-    if (k == 0) { return (DSP_ONE, f64_from(0)); }
-    if (tn < 8) { return (f64_from(0), DSP_ONE); }   # tn = 4, k = 1
-    var o = tn / 8;
-    var j = k;
-    var oct = 0;
-    if (k > o) {
-        oct = 1;
-        j = o + o - k;
-        if (k > o + o) {
-            oct = 2;
-            j = k - (o + o);
-            if (k > 3 * o) {
-                oct = 3;
-                j = 4 * o - k;
-            }
-        }
-    }
-    var c = DSP_ONE;
-    var s = f64_from(0);
-    if (j == o) {
-        c = DSP_FRAC_1_SQRT2;
-        s = DSP_FRAC_1_SQRT2;
-    } elif (j != 0) {
-        var phi = f64_mul(DSP_PI_4, f64_div(f64_from(j), f64_from(o)));
-        c = f64_cos(phi);
-        s = f64_sin(phi);
-    }
-    if (oct == 0) { return (c, s); }
-    if (oct == 1) { return (s, c); }
-    if (oct == 2) { return (f64_neg(s), c); }
-    return (f64_neg(c), s);
+# (cos, sin) of (pi/4) (j / o) for 0 <= j <= o, o a power of two: j / o is
+# exact, so the argument rounds once. (1, +0) at j = 0, and sqrt(1/2) on both
+# sides at j = o.
+fn _fft_octant(j, o): (f64, f64) {
+    if (j == o) { return (DSP_FRAC_1_SQRT2, DSP_FRAC_1_SQRT2); }
+    var phi = f64_mul(DSP_PI_4, f64_div(f64_from(j), f64_from(o)));
+    return (f64_cos(phi), f64_sin(phi));
 }
 
 # Fill tw[0..tn) (8 tn bytes) for transforms of any power-of-two size up to tn:
@@ -1266,13 +1251,34 @@ fn _fft_twiddle(k, tn): (f64, f64) {
 # Ok(0), or Err(0), with tw untouched, when tn is not a power of two.
 fn fft_twiddles(tw, tn) {
     if (_fft_pow2(tn) == 0) { return Err(0); }
+    if (tn == 1) { return Ok(0); }
     var h = tn / 2;
-    var k = 0;
-    while (k < h) {
-        var c, s = _fft_twiddle(k, tn);
-        store64(tw + k * 8, c);
-        store64(tw + (h + k) * 8, s);
-        k = k + 1;
+    var ts = tw + h * 8;
+    if (tn < 8) {
+        # tn = 2 and 4: the angles 0 and pi/2.
+        store64(tw, DSP_ONE);
+        store64(ts, f64_from(0));
+        if (h == 2) { store64(tw + 8, f64_from(0)); store64(ts + 8, DSP_ONE); }
+        return Ok(0);
+    }
+    var o = tn / 8;
+    var q = o + o;
+    # The octant's (c, s) at j serves j, q - j, q + j and h - j. q - j comes
+    # last, so the quarter turn (j = 0) is exactly (+0, 1).
+    var j = 0;
+    while (j <= o) {
+        var c, s = _fft_octant(j, o);
+        store64(tw + j * 8, c);
+        store64(ts + j * 8, s);
+        if (j > 0) {
+            store64(tw + (q + j) * 8, f64_neg(s));
+            store64(ts + (q + j) * 8, c);
+            store64(tw + (h - j) * 8, f64_neg(c));
+            store64(ts + (h - j) * 8, s);
+        }
+        store64(tw + (q - j) * 8, s);
+        store64(ts + (q - j) * 8, c);
+        j = j + 1;
     }
     return Ok(0);
 }
@@ -1466,7 +1472,9 @@ fn _rfft_packed(re, im, n, tw, tn) {
 
 # FFT of the real x[0..n) through the half-length complex transform: the
 # n/2 + 1 bins X[0..n/2] (the rest are their conjugates) into re[0..n/2] and
-# im[0..n/2], each n/2 + 1 f64s; im[0] and im[n/2] are 0. As numpy.fft.rfft.
+# im[0..n/2], each n/2 + 1 f64s; im[0] and im[n/2] are 0. As numpy.fft.rfft,
+# except that samples past DBL_MAX / n may overflow a bin that would fit: two
+# halves are added before they are scaled. x may be re or im, then of n f64s.
 # tw is a fft_twiddles table of size tn >= n. Ok(0), or Err(0) as fft.
 fn rfft(x, re, im, n, tw, tn) {
     if (_fft_args_ok(n, tn) == 0) { return Err(0); }
@@ -1489,9 +1497,10 @@ fn rfft(x, re, im, n, tw, tn) {
 # Inverse of rfft: the real x[0..n) from the bins X[0..n/2] in re/im, which
 # it overwrites (they are its scratch, as an FFTW c2r plan's input is). As
 # numpy.fft.irfft, X is taken as one half of a Hermitian spectrum: im[0] and
-# im[n/2] are ignored. The bins are folded back into the transform of
-# z[j] = x[2j] + i x[2j+1] (Z[k] = E + i O, E = (X[k] + conj X[h-k]) / 2,
-# O = w^-k (X[k] - conj X[h-k]) / 2), then inverted at size n / 2.
+# im[n/2] are ignored. x may be re or im, then of n f64s. The bins are folded
+# back into the transform of z[j] = x[2j] + i x[2j+1] (Z[k] = E + i O,
+# E = (X[k] + conj X[h-k]) / 2, O = w^-k (X[k] - conj X[h-k]) / 2), then
+# inverted at size n / 2.
 fn irfft(re, im, x, n, tw, tn) {
     if (_fft_args_ok(n, tn) == 0) { return Err(0); }
     if (n == 1) {
@@ -1529,11 +1538,21 @@ fn irfft(re, im, x, n, tw, tn) {
     }
     _fft_core(re, im, h, tw, tn, 1);
     var sc = f64_div(DSP_ONE, f64_from(h));
+    # Up, or from the end down where x starts inside re or im: what is written
+    # then lies past what is still to be read. Through 2.9.0 half an x that was
+    # re or im came out wrong.
     var j = 0;
-    while (j < h) {
-        store64(x + j * 16, f64_mul(load64(re + j * 8), sc));
-        store64(x + j * 16 + 8, f64_mul(load64(im + j * 8), sc));
-        j = j + 1;
+    var dj = 1;
+    if ((x >= re && x < re + h * 8) || (x >= im && x < im + h * 8)) {
+        j = h - 1;
+        dj = 0 - 1;
+    }
+    while (j >= 0 && j < h) {
+        var even = f64_mul(load64(re + j * 8), sc);
+        var odd = f64_mul(load64(im + j * 8), sc);
+        store64(x + j * 16, even);
+        store64(x + j * 16 + 8, odd);
+        j = j + dj;
     }
     return Ok(0);
 }
@@ -1551,7 +1570,8 @@ fn _stft_sample(src, len, start, t) {
 # src[start..start + n), each times the window w[0..n) (fill it with a
 # periodic window, window_hann_periodic and kin, for analysis / resynthesis),
 # with samples outside src[0..len) read as 0, so a frame may hang off either
-# end. The n/2 + 1 bins go to re / im, as rfft. Ok(0), or Err(0) as fft.
+# end. The n/2 + 1 bins go to re / im, as rfft; neither may overlap src or w.
+# Ok(0), or Err(0) as fft.
 fn stft_frame(src, len, start, w, n, re, im, tw, tn) {
     if (_fft_args_ok(n, tn) == 0) { return Err(0); }
     if (n == 1) {
@@ -1691,9 +1711,7 @@ fn _freq_semis_from_c0(freq) {
 fn freq_to_pitch_class(freq) {
     var n = _freq_semis_from_c0(freq);
     if (n < 0) { return 0 - 1; }
-    var pc = n % 12;
-    if (pc < 0) { pc = pc + 12; }
-    return pc;
+    return n % 12;
 }
 
 # freq_to_octave: 0..N indicating which octave above C0 the freq falls in, or

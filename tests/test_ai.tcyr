@@ -153,8 +153,19 @@ fn test_history_clear() {
     var h = CalcHistory_new(100);
     CalcHistory_push(h, "1", "1", "t");
     CalcHistory_push(h, "2", "2", "t");
+    var kept = history_entries(h);
     CalcHistory_clear(h);
     assert_eq(CalcHistory_is_empty(h), 1, "empty after clear");
+    CalcHistory_push(h, "3", "3", "t");
+    assert(vec_len(kept) == 2 && streq(he_input(vec_get(kept, 0)), "1") == 1, "the slots taken before a clear stay");
+    var a = test_allocator();
+    alloc_push(a);
+    test_allocator_fail_after(a, 0);
+    CalcHistory_clear(h);
+    alloc_pop();
+    assert_eq(CalcHistory_is_empty(h), 1, "clear works with no memory");
+    CalcHistory_push(h, "4", "4", "t");
+    assert_eq(CalcHistory_len(h), 1, "and the history still takes entries");
     return 0;
 }
 
@@ -236,10 +247,8 @@ fn test_ccy_truncated_body() {
     var c3 = CurrencyCache_new("http://localhost:8088");
     assert_eq(_ccy_load_body(c3, body, 0), AI_ERR_CURRENCY, "zero-len rejected");
 
-    # Bounded read: with len ending mid-value, _jf_get_string stops at len
-    # ("US") instead of scanning ahead to the real closing quote ("USD").
-    var partial = _jf_get_string(body, 11, "base");
-    assert(streq(partial, "US") == 1, "_jf_get_string bounded by len (no over-read)");
+    # Bounded read: a value cut by len is refused, not read on to its quote.
+    assert_eq(_jfa_get_string(body, 11, "base"), 0, "_jfa_get_string bounded by len (no over-read)");
     return 0;
 }
 
@@ -1138,6 +1147,257 @@ fn test_pem_cert_count() {
     return 0;
 }
 
+fn ccy_rc(body) {
+    var c = CurrencyCache_new("http://localhost:8088");
+    return _ccy_load_body(c, body, strlen(body));
+}
+
+fn pct_value(text, want_bits, what) {
+    var q = nl_parse(text);
+    assert(q != 0, what);
+    var e = Evaluator_new();
+    assert_eq(Evaluator_eval(e, pq_s1(q)), want_bits, what);
+    return 0;
+}
+
+fn test_percent_of_near_max() {
+    # numpy/fractions: 1e307, 5e306 and 1.7e308 as f64 bits
+    pct_value("10% of 1e308", 9199863512903218227, "10% of 1e308 is 1e307");
+    pct_value("50% of 1e307", 9195359913275847731, "50% of 1e307 is 5e306");
+    pct_value("100% of 1.7e308", 9218378953502702454, "100% of 1.7e308 is itself");
+    pct_value("7% of 100", 4619567317775286272, "7% of 100 stays exactly 7");
+    pct_value("1e200% of 1e200", 0x7FF0_0000_0000_0000, "1e398 is still Inf");
+    return 0;
+}
+
+fn test_ccy_base_is_json_string() {
+    var c = CurrencyCache_new("http://localhost:8088");
+    var b = "{\"base\":\"\\u0055SD\",\"rates\":{\"EUR\":5}}";
+    assert_eq(_ccy_load_body(c, b, strlen(b)), 0, "an escaped base loads");
+    assert(streq(ccy_base(c), "USD") == 1, "and is decoded");
+    assert_eq(ccy_rc("{\"base\":\"U\tSD\",\"rates\":{\"EUR\":5}}"), AI_ERR_CURRENCY, "raw TAB in base");
+    assert_eq(ccy_rc("{\"base\":\"USD\",\"date\":\"a\nb\",\"rates\":{\"EUR\":5}}"),
+      AI_ERR_CURRENCY, "raw LF in another string");
+    assert_eq(ccy_rc("{\"base\":\"\",\"rates\":{\"EUR\":5}}"), AI_ERR_CURRENCY, "empty base");
+    assert_eq(ccy_rc("{\"base\":\"USD\",\"rates\":{\"EUR\":5},\"b\\u0061se\":\"EUR\"}"),
+      AI_ERR_CURRENCY, "a second base, spelled with an escape");
+    assert_eq(ccy_rc("{\n\t\"base\": \"USD\",\r\n\"rates\":{\"EUR\":5}}"), 0, "blanks between tokens stay legal");
+    return 0;
+}
+
+fn test_ccy_repeated_code_any_case() {
+    assert_eq(ccy_rc("{\"base\":\"USD\",\"rates\":{\"EUR\":0.92,\"eur\":5}}"), AI_ERR_CURRENCY, "EUR beside eur");
+    assert_eq(ccy_rc("{\"base\":\"USD\",\"rates\":{\"eur\":0.92,\"gbp\":5}}"), 0, "lowercase codes still load");
+    return 0;
+}
+
+fn test_null_arguments() {
+    var c = CurrencyCache_new("http://localhost:8088");
+    var b = "{\"base\":\"USD\",\"rates\":{\"EUR\":0.5}}";
+    _ccy_load_body(c, b, strlen(b));
+    assert_eq(CurrencyCache_convert(c, f64_from(1), 0, "EUR"), 0, "convert from NULL");
+    assert_eq(ai_last_err(), AI_ERR_CURRENCY, "code");
+    assert_eq(CurrencyCache_convert(c, f64_from(1), "EUR", 0), 0, "convert to NULL");
+    CurrencyCache_set_rates(c, "USD", 0);
+    assert_eq(CurrencyCache_convert(c, f64_from(1), "EUR", "USD"), 0, "convert with no rates map");
+    var h = CalcHistory_new(4);
+    CalcHistory_push(h, "1", 0, "t");
+    assert_eq(CalcHistory_save_to_file(h, 0), AI_ERR_HTTP, "save to a NULL path");
+    assert(streq(str_data(CalcHistory_to_json(h)), "[{\"input\":\"1\",\"result\":\"\",\"timestamp\":\"t\"}]") == 1,
+      "a NULL field is an empty string");
+    return 0;
+}
+
+fn test_loopback_port() {
+    assert_eq(_ccy_validate_url("http://localhost:8080?k=1"), AI_ERR_HTTP, "query after the port");
+    assert_eq(_ccy_validate_url("http://localhost:8080#f"), AI_ERR_HTTP, "fragment after the port");
+    assert_eq(_ccy_validate_url("http://localhost:8080junk"), AI_ERR_HTTP, "junk after the port");
+    assert_eq(_ccy_validate_url("http://localhost:80@evil.example"), AI_ERR_HTTP, "userinfo after the port");
+    assert_eq(_ccy_validate_url("http://127.0.0.1:18446744073709559704"), AI_ERR_HTTP, "port 2^64 + 8088");
+    assert_eq(_ccy_validate_url("http://127.0.0.1:65536"), AI_ERR_HTTP, "port 65536");
+    assert_eq(_ccy_validate_url("http://127.0.0.1:"), AI_ERR_HTTP, "no port digits");
+    assert_eq(_ccy_validate_url("http://127.0.0.1:65535/x"), 0, "port 65535 with a path");
+    assert_eq(_ccy_validate_url("http://127.0.0.1:1"), 0, "port 1");
+    return 0;
+}
+
+# 1 when call k answers its error value.
+fn ai_call_refused(k, h, c) {
+    var rb = "{\"base\":\"USD\",\"rates\":{\"EUR\":0.92,\"GBP\":0.79}}";
+    var hj = "[{\"input\":\"1+1\",\"result\":\"2\",\"timestamp\":\"t\"},"
+        + "{\"input\":\"a\",\"result\":\"b\",\"timestamp\":\"c\"}]";
+    if (k == 0) { return nl_parse("what is 15% of 230?") == 0; }
+    if (k == 1) { return nl_parse("convert 5 km to miles") == 0; }
+    if (k == 2) { return nl_parse("100 usd to eur") == 0; }
+    if (k == 3) { return CalcHistory_new(10) == 0; }
+    if (k == 4) { return CalcHistory_push(h, "a", "b", "c") == 0 - 1; }
+    if (k == 5) { return CalcHistory_to_json(h) == 0; }
+    if (k == 6) { return CalcHistory_from_json(h, hj) == AI_ERR_PARSE; }
+    if (k == 7) { return CurrencyCache_new("http://localhost") == 0; }
+    if (k == 8) { return _ccy_load_body(c, rb, strlen(rb)) == AI_ERR_CURRENCY; }
+    if (k == 9) { return CurrencyCache_convert(c, f64_from(5), "usd", "eur") == 0; }
+    return CalcHistory_save_to_file(h, "/dev/null/x") == AI_ERR_HTTP;
+}
+
+fn test_refused_allocations() {
+    var old = "{\"base\":\"USD\",\"rates\":{\"EUR\":0.5}}";
+    var k = 0;
+    while (k < 11) {
+        var n = 0;
+        var more = 1;
+        while (more == 1 && n < 100) {
+            var h = CalcHistory_new(40);
+            var i = 0;
+            while (i < 16) { CalcHistory_push(h, "1+1", "2", "t"); i = i + 1; }   # the vec is full
+            var c = CurrencyCache_new("http://localhost");
+            _ccy_load_body(c, old, strlen(old));
+            var a = test_allocator();
+            alloc_push(a);
+            test_allocator_fail_after(a, n);
+            var refused = ai_call_refused(k, h, c);
+            more = test_allocator_alloc_count(a) > n;      # one was refused
+            alloc_pop();
+            if (more == 1) {
+                assert_eq(refused, 1, "a refused allocation is an error value");
+                assert(CalcHistory_len(h) == 16 && streq(ccy_base(c), "USD") == 1, "nothing half stored");
+                assert_eq(map_get(ccy_rates(c), "EUR"), f64_div(f64_from(1), f64_from(2)), "old rates kept");
+            }
+            n = n + 1;
+        }
+        assert(n > 1 && n < 100, "an end was reached");
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn json_ok(s) { assert_eq(_json_doc_ok(s, strlen(s), 8), 1, s); return 0; }
+fn json_no(s) { assert_eq(_json_doc_ok(s, strlen(s), 8), 0, s); return 0; }
+
+# RFC 8259, checked against Python's json.loads.
+fn test_json_grammar() {
+    json_ok("[1,-0,0.5,1e5,1E+5,1e-5,true,false,null,\"\\u00e9\\n\"]");
+    json_ok("{\"a\":{\"b\":[]},\"c\":{}}");
+    json_ok("[[[[[[[[]]]]]]]]");
+    json_no("[1e]");
+    json_no("[1E+]");
+    json_no("[1.]");
+    json_no("[-]");
+    json_no("[01]");
+    json_no("[tru]");
+    json_no("[truE]");
+    json_no("[flase]");
+    json_no("[nul]");
+    json_no("[nule]");
+    json_no("[\"\\x\"]");
+    json_no("[\"\\uZZZZ\"]");
+    json_no("[\"\\u00G0\"]");
+    json_no("{1:2}");
+    json_no("{\"a\" 1}");
+    json_no("{a\":1}");
+    json_no("{\"a\":1,}");
+    json_no("[1 2]");
+    json_no("[1] x");
+    json_no("[[[[[[[[[1]]]]]]]]]");
+    var h = CalcHistory_new(4);
+    assert_eq(CalcHistory_from_json(h, "[{\"input\":\"\\ud83d\\u0041\",\"result\":\"1\",\"timestamp\":\"t\"}]"),
+      AI_ERR_PARSE, "a high surrogate without a low one");
+    assert_eq(CalcHistory_from_json(h, "[{\"input\":\"\\u20ac\\u00BF\",\"result\":\"1\",\"timestamp\":\"t\"}]"),
+      0, "U+20AC U+00BF, hex in either case");
+    assert(streq(he_input(CalcHistory_get(h, 0)), "\xE2\x82\xAC\xC2\xBF") == 1, "as UTF-8");
+    return 0;
+}
+
+fn body_rc(b) {
+    var c = CurrencyCache_new("http://localhost:8088");
+    return _ccy_load_body(c, b, strlen(b));
+}
+
+fn test_ccy_body_document() {
+    # "date" is as long as "base" and comes first, as real rate replies have it.
+    var c = CurrencyCache_new("http://localhost:8088");
+    assert_eq(CurrencyCache_convert(c, f64_from(1), "USD", "EUR"), 0, "no rates yet");
+    assert_eq(ai_last_err(), AI_ERR_CURRENCY, "is AI_ERR_CURRENCY");
+    var b = "{\"date\":\"2026-12-24\",\"base\":\"USD\",\"rates\":{\"EUR\":0.5}}";
+    assert_eq(_ccy_load_body(c, b, strlen(b)), 0, "a body with a date loads");
+    assert(streq(ccy_base(c), "USD") == 1, "the base is USD, not the date");
+    assert_eq(body_rc("{\"base\":\"USD\",\"rates\":{\"EUR\":0.5}} <html>"),
+      AI_ERR_CURRENCY, "bytes after the document");
+    assert_eq(body_rc("{\"base\":5,\"rates\":{\"EUR\":0.5}}"), AI_ERR_CURRENCY, "a base that is no string");
+    assert_eq(body_rc("{\"rates\":{\"EUR\":0.5}}"), AI_ERR_CURRENCY, "no base");
+    assert_eq(body_rc("{\"base\":\"USD\"}"), AI_ERR_CURRENCY, "no rates");
+    assert_eq(body_rc("{\"base\":\"USD\",\"rates\":5}"), AI_ERR_CURRENCY, "rates that are no object");
+    assert_eq(_ccy_validate_url(0), AI_ERR_HTTP, "NULL URL");
+    assert_eq(_ccy_validate_url(""), AI_ERR_HTTP, "empty URL");
+    var out = alloc(24);
+    var r = "HTTP/1.0 200 OK\r\nContent-Length: 18446744073709551618\r\n\r\n{}";
+    assert_eq(_ccy_http_split(r, strlen(r), out), AI_ERR_HTTP, "Content-Length 2^64 + 2 is not 2");
+    return 0;
+}
+
+fn test_history_refill_and_caps() {
+    var h = CalcHistory_new(3);
+    assert_eq(history_max(h), 3, "history_max");
+    CalcHistory_push(h, "p", "1", "t");
+    CalcHistory_push(h, "q", "1", "t");
+    CalcHistory_push(h, "r", "1", "t");
+    CalcHistory_push(h, "s", "1", "t");
+    CalcHistory_clear(h);
+    CalcHistory_push(h, "a", "1", "t");
+    CalcHistory_push(h, "b", "1", "t");
+    CalcHistory_push(h, "c", "1", "t");
+    assert_streq(he_input(CalcHistory_get(h, 0)), "a", "oldest first after a wrap, a clear and a refill");
+    assert_streq(he_input(CalcHistory_get(h, 2)), "c", "newest last");
+    assert_eq(CalcHistory_from_json(h, 0), AI_ERR_PARSE, "NULL text");
+    assert_eq(CalcHistory_save_to_file(h, "/dev/null/x.json"), AI_ERR_HTTP, "a write that fails");
+    var path = "/tmp/abaco-test-ai-cap.json";
+    assert_eq(CalcHistory_save_to_file(h, path), 0, "save");
+    var keep = AI_HISTORY_MAX_BYTES;
+    AI_HISTORY_MAX_BYTES = 16;
+    assert_eq(CalcHistory_save_to_file(h, path), AI_ERR_HTTP, "save over the cap");
+    assert_eq(CalcHistory_load_from_file(h, path), AI_ERR_PARSE, "load over the cap");
+    AI_HISTORY_MAX_BYTES = keep;
+    sys_unlinkat(0 - 100, path, 0);
+    return 0;
+}
+
+fn nl_kind(t, kind) {
+    var q = nl_parse(t);
+    var k = 0 - 1;
+    if (q != 0) { k = pq_kind(q); }
+    assert_eq(k, kind, t);
+    return 0;
+}
+
+fn test_nl_vocabulary() {
+    # ISO 4217 codes the converter knows, each as the source and as the target.
+    var codes = "usd eur gbp jpy cad aud chf cny inr krw brl mxn sek nok dkk nzd sgd hkd try rub zar pln thb twd";
+    var i = 0;
+    while (i < 24) {
+        var q = alloc(16);
+        memcpy(q, "100 xxx to usd", 15);
+        memcpy(q + 4, codes + 4 * i, 3);
+        nl_kind(q, PQ_CURRENCY);
+        i = i + 1;
+    }
+    nl_kind("100 usd banana eur", PQ_CALCULATION);
+    nl_kind("x usd to eur", 0 - 1);
+    nl_kind("5 km to eur", PQ_CONVERSION);
+    nl_kind("5 usd to km", PQ_CONVERSION);
+    var w = nl_parse("what's pi");
+    assert(w != 0 && streq(pq_s1(w), "pi") == 1, "what's <expr>");
+    w = nl_parse("eval pi");
+    assert(w != 0 && streq(pq_s1(w), "pi") == 1, "eval <expr>");
+    nl_kind("pi+e", PQ_CALCULATION);
+    nl_kind("pi-e", PQ_CALCULATION);
+    nl_kind("pi*e", PQ_CALCULATION);
+    nl_kind("pi/e", PQ_CALCULATION);
+    nl_kind("pi^e", PQ_CALCULATION);
+    nl_kind("pi%", PQ_CALCULATION);
+    nl_kind("(pi", PQ_CALCULATION);
+    nl_kind("pi)", PQ_CALCULATION);
+    return 0;
+}
+
 fn main() {
     alloc_init();
     println("=== abaco ai tests ===");
@@ -1192,6 +1452,16 @@ fn main() {
     test_http_split();
     test_https_without_tls();
     test_pem_cert_count();
+    test_json_grammar();
+    test_ccy_body_document();
+    test_history_refill_and_caps();
+    test_nl_vocabulary();
+    test_percent_of_near_max();
+    test_ccy_base_is_json_string();
+    test_ccy_repeated_code_any_case();
+    test_null_arguments();
+    test_loopback_port();
+    test_refused_allocations();
     # Propagate failure to the process exit code. assert_summary() RETURNS
     # _assert_fail; discarding it and returning 0 made a red suite exit 0, and
     # CI gates on the exit code — so failures shipped green (fixed 2.4.4).

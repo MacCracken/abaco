@@ -74,6 +74,10 @@
       - volumetric flow (m³/s, L/min, gal/min);
       - amount of substance (mol);
       - radioactivity (Bq, Ci) and dose (Gy, rad, Sv, rem).
+- [ ] **Unit names as people write them**: a space for the underscore in every
+      name (`nautical miles`, `feet per second`, `kilowatt hours`), "foot" and
+      "feet" alike in `square foot`, and `h` for the hour. Today only the pairs
+      listed in `reg_aliases` resolve.
 - [ ] **Fuzz**: `fuzz_units` composes random prefix + symbol strings and
       checks the factor against 10^k exactly.
 

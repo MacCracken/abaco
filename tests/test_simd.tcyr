@@ -16,11 +16,10 @@ include "src/ntheory.cyr"
 include "src/dsp.cyr"
 
 # ---- batch_* wrappers (2.4.9) --------------------------------------------
-# The f64v_* builtins have no scalar tail: for an odd n they read past every
-# input and wrote one element past dst. Through 2.4.8 the wrappers passed n
-# straight in and nothing tested them (the rows above use the raw builtins at
-# n = 2). Each op is checked bit-exact against scalar code for n = 0, 1, 3, 64,
-# 65 and 441, with a sentinel after dst that must survive.
+# Through at least Cyrius 6.6.12 the f64v_* builtins had no scalar tail, and an
+# odd n wrote one element past dst; the wrappers finish the last element
+# themselves. Each op is checked bit-exact against scalar code for n = 0, 1, 3,
+# 64, 65 and 441, with a sentinel after dst that must survive.
 var BW_SENT = 0x7FF4_0000_DEAD_0001;   # a NaN payload no op can produce
 var BW_SCALAR = 0x4009_0000_0000_0000; # 3.125
 
@@ -143,6 +142,45 @@ fn test_batch_sum() {
     return 0;
 }
 
+# n <= 0 is a no-op for every op: with an odd negative n the scalar tail would
+# land below dst (2.9.0 P(-1) review). 8 words on each side of dst.
+fn test_batch_negative_n() {
+    var bad = 0;
+    var op = 0;
+    while (op <= 8) {
+        var k = 0;
+        while (k < 4) {
+            var n = 0 - k;
+            var a = alloc(16 * 8);
+            var b = alloc(16 * 8);
+            var c = alloc(16 * 8);
+            var d = alloc(16 * 8);
+            var i = 0;
+            while (i < 16) {
+                store64(a + i * 8, f64_from(i + 2));
+                store64(b + i * 8, f64_from(3));
+                store64(c + i * 8, f64_from(5));
+                store64(d + i * 8, BW_SENT);
+                i = i + 1;
+            }
+            bw_run(op, d + 64, a + 64, b + 64, c + 64, n);
+            i = 0;
+            while (i < 16) { if (load64(d + i * 8) != BW_SENT) { bad = bad + 1; } i = i + 1; }
+            k = k + 1;
+        }
+        op = op + 1;
+    }
+    assert_eq(bad, 0, "batch ops write nothing for n = 0, -1, -2, -3");
+    var s = alloc(4 * 8);
+    store64(s, f64_from(1));
+    store64(s + 8, 0x54B249AD2594C37D);        # 1e100
+    store64(s + 16, f64_from(1));
+    store64(s + 24, 0xD4B249AD2594C37D);       # -1e100
+    assert_eq(batch_sum(s, 4), f64_from(2), "sum [1, 1e100, 1, -1e100] = 2 (Neumaier; Kahan gives 0)");
+    assert_eq(batch_sum(s, 0 - 1), 0, "sum of n = -1 is 0");
+    return 0;
+}
+
 fn main() {
     alloc_init();
     println("=== abaco SIMD tests ===");
@@ -188,6 +226,7 @@ fn main() {
     test_batch_wrappers();
     test_batch_fmadd_unfused();
     test_batch_sum();
+    test_batch_negative_n();
 
     # Propagate failure to the process exit code. assert_summary() RETURNS
     # _assert_fail; discarding it and returning 0 made a red suite exit 0, and

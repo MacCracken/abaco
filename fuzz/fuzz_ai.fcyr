@@ -70,6 +70,10 @@ fn _fz_rand() {
 
 fn _fz_u(m) {
     var r = _fz_rand();
+    # The low k bits of an LCG mod 2^64 repeat every 2^k draws (Knuth, TAOCP
+    # vol. 2, 3.2.1.1); without the high half folded in, 62 of the 256 byte
+    # values never came up.
+    r = r ^ (r >> 32);
     if (r < 0) { r = 0 - r; }
     return r % m;
 }
@@ -1115,6 +1119,14 @@ fn main() {
         if (pk == 3) { prefix = "http://evil.example.com"; }
         var pl = strlen(prefix);
         var tail = _fz_str(24);
+        # The random tail has no 0x7F and hardly ever a port or a path.
+        var tk = _fz_u(16);
+        if (tk == 0) { tail = "/rates\x7F"; }
+        if (tk == 1) { tail = "/rates"; }
+        if (tk == 2) { tail = ":8088/rates"; }
+        if (tk == 3) { tail = ":65536"; }
+        if (tk == 4) { tail = ":80junk"; }
+        if (tk == 5) { tail = ":65535"; }
         var tl = strlen(tail);
         var url = alloc(pl + tl + 1);
         memcpy(url, prefix, pl);
@@ -1138,15 +1150,23 @@ fn main() {
         if (has_ctrl == 0 && pk == 0 && ok != 0) {
             _fz_fail("validate_url rejected a clean https URL");
         }
-        # Loopback must be the WHOLE host: the byte after it is a port (`:`) or
-        # a path (`/`). 2.4.7 — a bare prefix test accepted remote names such as
-        # http://localhost.<domain>, which Cyrius 6.6.9's http_get resolves and
+        # Loopback must be the WHOLE host: after it comes the end, a path (`/`),
+        # or a port (`:`, 1..5 digits in 1..65535, then the end or a path;
+        # through 2.9.0 anything could follow the `:`). 2.4.7 — a bare prefix
+        # test accepted remote names such as http://localhost.<domain>, which Cyrius 6.6.9's http_get resolves and
         # fetches in plaintext. Mirrored, so rejecting all loopback cannot pass.
         if (pk == 1 || pk == 2) {
-            var hc = load8(tail);
+            var tp = 0;
+            var port_ok = 1;
+            if (load8(tail) == 58) {
+                tp = 1;
+                while (load8(tail + tp) >= 48 && load8(tail + tp) <= 57) { tp = tp + 1; }
+                port_ok = 0;
+                if (tp >= 2 && tp <= 6 && atoi(tail + 1) >= 1 && atoi(tail + 1) <= 65535) { port_ok = 1; }
+            }
+            var hc = load8(tail + tp);
             var whole = 0;
-            if (hc == 58) { whole = 1; }
-            if (hc == 47) { whole = 1; }
+            if (port_ok == 1 && (hc == 0 || hc == 47)) { whole = 1; }
             if (ok == 0 && whole == 0) {
                 _fz_fail("validate_url accepted a remote host that starts with a loopback name");
             }

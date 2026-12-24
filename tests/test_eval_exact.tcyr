@@ -166,6 +166,72 @@ fn test_values() {
     value(e, "2(3)(4)", 0x4038000000000000);
     value(e, "2pi-tau", 0);
     value(e, ".5+5.", 0x4016000000000000);
+    value(e, "trunc(sqrt(2))", 0x3FF0000000000000);
+    value(e, "trunc(-sqrt(2))", 0xBFF0000000000000);
+    value(e, "(-1/3)^2", 0x3FBC71C71C71C71C);
+    value(e, "exp(3000)/exp(2999)", 0x4005BF0A8B145769);
+    value(e, "pow(2,10)", 0x4090000000000000);
+    value(e, "atan2(1,0)", 0x3FF921FB54442D18);
+    value(e, "atan2(-1,0)", 0xBFF921FB54442D18);
+    value(e, "atan2(-1,-1)", 0xC002D97C7F3321D2);
+    return 0;
+}
+
+# Beside a rounding boundary: 1 + 2^-53 is the middle of 1 and the next f64. What
+# is above or below it by more than 1100 bits' worth is asked for in more bits;
+# what lies on it, through an irrational, is a tie and goes to the even one.
+fn test_boundaries() {
+    var e = evaluator();
+    value(e, "1+2^-53+2^-200*sqrt(2)", 0x3FF0000000000001);
+    value(e, "1+3*2^-53-2^-200*sqrt(2)", 0x3FF0000000000001);
+    value(e, "-1-2^-53-2^-200*sqrt(2)", 0xBFF0000000000001);
+    value(e, "1+2^-53*(sqrt(2)^2/2)", 0x3FF0000000000000);
+    value(e, "1+3*2^-53*(sqrt(2)^2/2)", 0x3FF0000000000002);
+    # the third pass, and the third made again for an exponent met in it
+    value(e, "1+2^-53+2^-1500*sqrt(2)", 0x3FF0000000000001);
+    value(e, "floor(sqrt(2)^2)/2+2^-53+2^-1500*sqrt(2)", 0x3FF0000000000001);
+    return 0;
+}
+
+# A bound that is too small gives a wrong answer without asking for more bits.
+# Each of these is wrong at 128 bits, and right only if one step's radius is
+# carried on: a quotient's cut, sqrt's and cos's argument, both factors' product,
+# and either term of a sum that lies wholly below the bits kept.
+fn test_bounds() {
+    var e = evaluator();
+    value(e, "1+2^-53+2^6500/3^4280", 0x3FF0000000000001);
+    value(e, "sqrt(2^100*sqrt(2)+pi-2^100*sqrt(2))", 0x3FFC5BF891B4EF6B);
+    value(e, "cos(2^100*sqrt(2)+1/3-2^100*sqrt(2))", 0x3FEE3D165991982D);
+    value(e, "(2^200*sqrt(2)+3-2^200*sqrt(2))*(2^200*sqrt(2)+5-2^200*sqrt(2))", 0x402E000000000000);
+    # sqrt(2) and its first 128 bits
+    value(e, "sign(sqrt(2)-240615969168004511545033772477625056927/2^127)", 0x3FF0000000000000);
+    fails(e, "1+2^-53+2^-30000", ABACO_ERR_UNDECIDED, 0 - 1);
+    fails(e, "2^-30000+(1+2^-53)", ABACO_ERR_UNDECIDED, 0 - 1);
+    # (n + 1)/n > n/(n - 1) is false by one part in n^2: 243-limb products
+    value(e, "sign((3^4280+1)/3^4280-3^4280/(3^4280-1))", 0xBFF0000000000000);
+    return 0;
+}
+
+# The radii themselves, no less than the exact ones: m*2^e from integers.
+fn test_radii() {
+    var m, x = _xr_mag(0x10000000001, 0);
+    assert((m << x) >= 0x10000000001, "_xr_mag rounds up");
+    m, x = _xr_mag_add(1 << 29, 0, (1 << 29) + 1, 0 - 2);
+    assert((m << (x + 2)) >= (1 << 31) + (1 << 29) + 1, "_xr_mag_add rounds up");
+    m, x = _xr_mag_div(1 << 29, 0, 805306368, 0);
+    assert(3 * m >= (2 << (0 - x)), "_xr_mag_div rounds up");
+    # A - B, the one lower bound: 2^30 - (2^29 + 1)/2, doubled
+    m, x = _xr_mag_less(1 << 30, 0, (1 << 29) + 1, 0 - 1);
+    assert((m << (x + 2)) <= 2 * ((1 << 31) - (1 << 29) - 1), "_xr_mag_less rounds down");
+    var c = _xr_new();
+    _xr_pass(c, 128, 0);
+    m, x = _xr_mag_nat(_xr_nat_of(c, 0x10000000001), 0);
+    assert((m << x) >= 0x10000000001, "_xr_mag_nat rounds up");
+    # the hull of 1/3 and 1/3 holds 1/3
+    var third = _xr_rat(c, 1, _xr_nat_of(c, 1), _xr_nat_of(c, 3), 0);
+    var lo, hi = _xr_ends(c, _xr_hull(c, third, third));
+    assert(_xr_cmp(c, lo, third) <= 0 && _xr_cmp(c, hi, third) >= 0, "_xr_hull holds its ends");
+    assert_eq(load64(c + _XC_CODE), 0, "no code set");
     return 0;
 }
 
@@ -185,6 +251,15 @@ fn test_infinities_and_nans() {
     value(e, "tan(0-pi/2)", 0xFFF0000000000000);
     value(e, "tan(3*pi/2)", 0xFFF0000000000000);
     value(e, "1e308*10", 0x7FF0000000000000);
+    value(e, "1e308*2", 0x7FF0000000000000);
+    value(e, "sinh(-1e15)", 0xFFF0000000000000);
+    value(e, "tanh(1e15)", 0x3FF0000000000000);
+    value(e, "tanh(-1e15)", 0xBFF0000000000000);
+    value(e, "(-3)^(10^13+1)", 0xFFF0000000000000);
+    value(e, "(-3)^(10^13)", 0x7FF0000000000000);
+    value(e, "(2^1000)^(2^55)", 0x7FF0000000000000);
+    value(e, "(2^-1000)^(2^55)", 0);
+    value(e, "inf%", 0x7FF0000000000000);
     value(e, "0-1e308*10", 0xFFF0000000000000);
     value(e, "exp(1000)", 0x7FF0000000000000);
     value(e, "exp(0-1000)", 0);
@@ -251,6 +326,8 @@ fn test_errors() {
     fails(e, "2+factorial(171)", ABACO_ERR_MATH, 2);
     fails(e, "2+(0-1)!", ABACO_ERR_MATH, 7);
     fails(e, "3+0.5!", ABACO_ERR_MATH, 5);
+    fails(e, "inf!", ABACO_ERR_MATH, 3);
+    fails(e, "nextprime(9223372036854775783)", ABACO_ERR_MATH, 0);
     fails(e, "gcd(inf,3)", ABACO_ERR_MATH, 0);
     fails(e, "1+gcd(0.5,3)", ABACO_ERR_MATH, 2);
     fails(e, "lcm(2^62,3)", ABACO_ERR_MATH, 0);
@@ -402,10 +479,162 @@ fn test_undecided() {
     assert(streq(eval_err_name(e), "isprime") == 1, "the undecided function's name");
     fails(e, "1e99999999999999+1", ABACO_ERR_UNDECIDED, 16);
     fails(e, "sin(1e99999999999999)", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "2^-3000*0+floor(4*atan(1)/pi)", ABACO_ERR_UNDECIDED, 10);
     value(e, "1e99999999999999", 0x7FF0000000000000);
     value(e, "(1e99999999999999)", 0x7FF0000000000000);
     value(e, "-1e99999999999999", 0xFFF0000000000000);
     value(e, "1e-99999999999999", 0);
+    return 0;
+}
+
+# Numbers of up to 2^(2^40): a step on the way to a value may pass that without
+# the value doing so, and a ball may reach far below its centre. Each of these
+# was wrong, or was decided without a proof, through 2.9.0.
+fn test_far_numbers() {
+    var e = evaluator();
+    value(e, "exp((3.14159265358979323846264338327950288419528635829743434479936-pi)*2^167)*exp(352264655126)",
+      0x3FDC71CD43EB56F1);
+    value(e, "tanh(1e12)", 0x3FF0000000000000);
+    value(e, "tanh(-1e12)", 0xBFF0000000000000);
+    value(e, "tanh(549755813888)", 0x3FF0000000000000);
+    value(e, "asinh(2^(2^39+1))", 0x42562E42FEFA92A8);
+    value(e, "asinh(-(2^(2^39+1)))", 0xC2562E42FEFA92A8);
+    value(e, "asinh(2^2300)", 0x4098EBBA05B9E357);
+    value(e, "atan2(2^(2^39+5),2^-(2^39))", 0x3FF921FB54442D18);
+    value(e, "atan2(-(2^(2^39+5)),2^-(2^39))", 0xBFF921FB54442D18);
+    value(e, "atan2(2^(2^39+5),-(2^-(2^39)))", 0x3FF921FB54442D18);
+    value(e, "0.1^2^1099511627775", 0);
+    value(e, "(1e-300)^2^1099511627775", 0);
+    value(e, "0.5^-2e12", 0x7FF0000000000000);
+    # The same where 1 over the base is past it already, with the sign of the power.
+    value(e, "(-(2^-1099511627777))^-2", 0x7FF0000000000000);
+    value(e, "(-(2^-1099511627777))^-3", 0xFFF0000000000000);
+    value(e, "(-(2^-1099511627776))^-4", 0x7FF0000000000000);
+    value(e, "(2^-1099511627777)^-3", 0x7FF0000000000000);
+    # A large power of two and what is zero to every bit looked at: the ends of so
+    # short a number were taken 2^(k-900) apart, past the next integer.
+    value(e, "fract(2^1000+(tanh(6)-sinh(6)/cosh(6)))", 0);
+    # Past 2^5800 such a number's ends fit no rational 2^-900 apart.
+    value(e, "2^7000+0.1", 0x7FF0000000000000);
+    value(e, "2^7000+(pi-pi)", 0x7FF0000000000000);
+    value(e, "0-2^2^13-1/3", 0xFFF0000000000000);
+    value(e, "min(2^10000+0.1,5)", 0x4014000000000000);
+    value(e, "median(1,2^7000+0.1,3)", 0x4008000000000000);
+    value(e, "floor(2^10000+0.1)", 0x7FF0000000000000);
+    value(e, "fract(2^2199-(tanh(6)-sinh(6)/cosh(6)))", 0);
+    value(e, "(2^1000+(tanh(6)-sinh(6)/cosh(6)))%3", 0x3FF0000000000000);
+    value(e, "floor(2^900+(tanh(6)-sinh(6)/cosh(6)))-2^900", 0);
+    value(e, "2^950+ceil(0-2^950+(tanh(6)-sinh(6)/cosh(6)))", 0);
+    value(e, "0.25^-1e15", 0x7FF0000000000000);
+    value(e, "(-0.5)^-2000000000001", 0xFFF0000000000000);
+    value(e, "trunc(((9/11)*2^2^39)^-2*2^(2^40-1)+0.4)", 0x3FF0000000000000);
+    value(e, "min(2^(2^40-1),-(2^(2^40-1)))", 0xFFF0000000000000);
+    value(e, "max(-(2^(2^40-1)),2^(2^40-1))", 0x7FF0000000000000);
+    value(e, "floor(-(2^(1-2^40)))", 0xBFF0000000000000);
+    value(e, "floor(2^4e9/3)", 0x7FF0000000000000);
+    value(e, "floor(-(2^4e9/3))", 0xFFF0000000000000);
+    value(e, "floor(exp(10000))", 0x7FF0000000000000);
+    value(e, "trunc(-exp(10000))", 0xFFF0000000000000);
+    value(e, "round(1e9000/3)", 0x7FF0000000000000);
+    # floor(exp(3000)) is not known to a unit on any pass; its quotient by exp(3000) is
+    value(e, "floor(exp(3000))/exp(3000)", 0x3FF0000000000000);
+    # the ends of the range: a fraction there is one binade above its ball
+    value(e, "sqrt(2^-1099511627775/5)", 0);
+    value(e, "(2^-1099511627775/5)^0.5", 0);
+    value(e, "ln(2^-1099511627775/5)", 0xC2662E42FEFA5741);
+    value(e, "ln(2^-1099511627774/5)", 0xC2662E42FEFA4113);
+    value(e, "1e-274877906945*1e274877906944", 0x3FB999999999999A);
+    value(e, "1e274877906945*1e-274877906944", 0x4024000000000000);
+    value(e, "1e-330000000000*1e330000000001", 0x4024000000000000);
+    fails(e, "(1-tanh((2^40+1)/3))*exp(2*(2^40+1)/3)", ABACO_ERR_UNDECIDED, 0 - 1);
+    value(e, "floor((10^2000-1)/10^2000)", 0);
+    fails(e, "(1-tanh((pi-3.14159265358979323846264338327950288419528635829743434479936)*2^167))*exp(704529310252)",
+      ABACO_ERR_UNDECIDED, 0 - 1);
+    fails(e, "sin(pi)*2^(2^40-1)*2^200", ABACO_ERR_UNDECIDED, 0 - 1);
+    fails(e, "(sqrt(2)^2-2)*2^(2^40-1)*2^200", ABACO_ERR_UNDECIDED, 0 - 1);
+    fails(e, "floor((10^2100-1)/10^2100)", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "1/(1-(10^2100-1)/10^2100)", ABACO_ERR_UNDECIDED, 1);
+    fails(e, "floor(-(2^(1-2^40))*2^(1-2^40))", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "ceil(2^(1-2^40)*2^(1-2^40))", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "2^(2^39+5) % 2^-(2^39)", ABACO_ERR_UNDECIDED, 11);
+    fails(e, "mean(2^(2^40-1),2^(2^40-1),-(2^(2^40-1)),6-2^(2^40-1))", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "stddev(2^(2^40-1),2^(2^40-1),2^(2^40-1))", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "fract(2^1e9/3)", ABACO_ERR_UNDECIDED, 0 - 1);
+    fails(e, "2^4e9 % 3", ABACO_ERR_UNDECIDED, 0 - 1);
+    fails(e, "(pi-pi)*2^4e9+1", ABACO_ERR_UNDECIDED, 0 - 1);
+    return 0;
+}
+
+# The work an evaluation may take is counted, not timed, so what is refused does
+# not depend on the machine, nor on the constants the evaluator has at hand.
+fn test_work_limit() {
+    var e = evaluator();
+    value(e, "pi*ln(2)*1e-5000*1e5000*sqrt(2)^2/2", 0x40016BB24190A0B7);
+    var first = load64(_eval_real(e) + _XC_WORK);
+    value(e, "pi*ln(2)*1e-5000*1e5000*sqrt(2)^2/2", 0x40016BB24190A0B7);
+    assert_eq(load64(_eval_real(e) + _XC_WORK), first, "the same work the second time");
+    assert(first > 1000 && first < _XR_WORK / 100, "a small part of what there is");
+    # 1.1^0.7^0.3+1.1^0.7^0.4+... twice, and a cancellation that needs the last
+    # pass at its longest: 9 s through 2.9.0.
+    var s = alloc(4096);
+    var n = 0;
+    var half = 0;
+    store8(s, 40);
+    n = 1;
+    while (half < 2) {
+        var i = 0;
+        while (i < 84) {
+            memcpy(s + n, "1.1^0.7^0.", 10);
+            n = n + 10;
+            n = n + fmt_int_buf(i + 3, s + n);
+            store8(s + n, 43);
+            n = n + 1;
+            i = i + 1;
+        }
+        memcpy(s + n - 1, "-(", 2);
+        n = n + 1;
+        half = half + 1;
+    }
+    memcpy(s + n - 2, "))+exp(1500)*exp(-1500)-1", 26);
+    exact(e, s, 0, ABACO_ERR_UNDECIDED);
+    assert(load64(_eval_real(e) + _XC_WORK) < _XR_WORK + _XR_WORK / 20, "it stops where the work is done");
+    value(e, "0.1+0.2", 0x3FD3333333333333);
+    # Zero times 2^-(2^40 - 145): its ends were taken closer than its radius.
+    fails(e, "floor(sin(pi)*2^-1099511627631)", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "ceil(-(sin(pi)*2^-1099511627631))", ABACO_ERR_UNDECIDED, 0);
+    fails(e, "sin(pi)*2^-1099511627631%1", ABACO_ERR_UNDECIDED, 24);
+    fails(e, "sign(min(cos(pi/2)*2^-1099511627439,1)*2^1099511627439)", ABACO_ERR_UNDECIDED, 0);
+    value(e, "ceil(sin(1)*2^-1099511627766)", 0x3FF0000000000000);
+    # Next to an integer or a tie by less than 2^-3480, with no large number near.
+    value(e, "floor(1-2^-3600*sin(1))", 0);
+    value(e, "ceil(1+2^-3600*sin(1))", 0x4000000000000000);
+    value(e, "floor(1-10^-1100*sin(1))", 0);
+    value(e, "(8082320727144053+0.5)*2^-28+2^-4000*sin(1)", 0x417CB6D3EFE6F676);
+    value(e, "floor(1-exp(-2500))", 0);
+    # Factoring is work too, 4 ms for the square of a prime near 2^31.5.
+    value(e, "totient(9223371994482243049)", 0x43DFFFFFFD5B5861);
+    var once = load64(_eval_real(e) + _XC_WORK);
+    value(e, "totient(9223371994482243049)-totient(9223371994482243049)", 0);
+    assert(once > 4000000, "a long factorization is counted");
+    assert(load64(_eval_real(e) + _XC_WORK) > 2 * once - 100000, "each time");
+    # ln(0)% with the work done at any point of the step: `%` of an infinity makes
+    # the number 100 first, and took it for made.
+    var c = _eval_real(e);
+    var ends = 0;
+    var left = 0;
+    while (left < 64) {
+        _eval_read(e, "1");
+        _xr_begin(c);
+        _xr_pass(c, _XR_FIRST, 0);
+        var v = _xr_other(c, _XR_SPECIAL, 0 - 1);
+        store64(c + _XC_WORK, _XR_WORK - left);
+        var r = _ex_percent(e, v, 0);
+        if (r != 0) { ends = ends + 1; }
+        elif (eval_err(e) != ABACO_ERR_UNDECIDED) { ends = 0 - 1000; }
+        left = left + 1;
+    }
+    assert(ends > 0 && ends < 64, "a step that is stopped is undecided");
+    value(e, "ln(0)%", 0xFFF0000000000000);
     return 0;
 }
 
@@ -429,8 +658,9 @@ fn test_side_by_side() {
     return 0;
 }
 
-# Literals are read digit by digit, however many there are: past the digits kept
-# the rest still breaks a tie.
+# Literals are read digit by digit, however many there are. A text that is one
+# literal takes the tokenizer's value; inside an expression _xr_decimal reads it,
+# and the digits past the 2100 it keeps become a radius.
 fn test_long_literals() {
     var e = evaluator();
     var n = 3000;
@@ -445,6 +675,37 @@ fn test_long_literals() {
     value(e, s, 0x3FF0000000000000);
     store8(s + n - 1, 49);
     value(e, s, 0x3FF0000000000001);
+    value(e, "1+1e-9999999999999999999999999999999999999999", 0x3FF0000000000000);
+    # 10^2201/10^2200, written out
+    var w = alloc(6000);
+    _zeros(w, 0, 4500);
+    store8(w, 49);
+    memcpy(w + 2202, "/1", 2);
+    store8(w + 4404, 0);
+    value(e, w, 0x4024000000000000);
+    # 0.<2200 zeros>1*1e2201
+    _zeros(w, 0, 2202);
+    store8(w + 1, 46);
+    memcpy(w + 2202, "1*1e2201", 9);
+    value(e, w, 0x3FF0000000000000);
+    # (1.<2297 threes>)*3 is 4 - 10^-2297
+    memcpy(w, "(1.", 3);
+    i = 3;
+    while (i < 2300) {
+        store8(w + i, 51);
+        i = i + 1;
+    }
+    memcpy(w + 2300, ")*3", 4);
+    value(e, w, 0x4010000000000000);
+    return 0;
+}
+
+# '0' at p[from..to).
+fn _zeros(p, from, to) {
+    while (from < to) {
+        store8(p + from, 48);
+        from = from + 1;
+    }
     return 0;
 }
 
@@ -509,10 +770,15 @@ fn test_limits() {
 fn main() {
     alloc_init();
     test_values();
+    test_boundaries();
+    test_bounds();
+    test_radii();
     test_infinities_and_nans();
     test_errors();
     test_random();
     test_undecided();
+    test_far_numbers();
+    test_work_limit();
     test_side_by_side();
     test_long_literals();
     test_large_fractions();

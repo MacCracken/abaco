@@ -2607,9 +2607,148 @@ fn test_functions_correctly_rounded() {
     return 0;
 }
 
+# The rules of the grammar, one row for each that a changed parser passed the
+# suites with (2.9.1 audit).
+fn test_grammar_rules() {
+    var e = Evaluator_new();
+    bits(e, "-2^2", 0x4010000000000000);          # (-2)^2, as abaco reads it
+    bits(e, "(1)2", 0x4000000000000000);
+    bits(e, "10%+5", 0x4014666666666666);         # '%' before an operator is percent
+    bits(e, "50%/2", 0x3FD0000000000000);
+    bits(e, "50%*3", 0x3FF8000000000000);
+    bits(e, "median(3,1,2)", 0x4000000000000000);     # sorted first
+    bits(e, "median(4,1,3,2)", 0x4004000000000000);
+    # Two implicit stars and room for one: the second is not written past the cap.
+    var toks = tok_alloc();
+    var i = 0;
+    while (i < ABACO_MAX_TOKENS) { tok_set(toks, i, TOK_PLUS, 0); i = i + 1; }
+    tok_set(toks, 0, TOK_NUMBER, 0);
+    tok_set(toks, 1, TOK_LPAREN, 0);
+    tok_set(toks, ABACO_MAX_TOKENS - 2, TOK_NUMBER, 0);
+    tok_set(toks, ABACO_MAX_TOKENS - 1, TOK_LPAREN, 0);
+    var n, ok = implicit_mul(toks, ABACO_MAX_TOKENS);
+    assert_eq(ok, 0, "no room for the implicit stars");
+    assert_eq(load64(alloc(24)), 0, "nothing written past the tokens");
+    return 0;
+}
+
+# A variable: bound, bound again, not bound; and no constant can be one.
+fn test_variable_names() {
+    var e = Evaluator_new();
+    assert_eq(Evaluator_get_variable(e, "t"), 0, "not bound");
+    assert_eq(Evaluator_set_variable(e, "t", f64_from(3)), 0, "bound");
+    assert_eq(Evaluator_get_variable(e, "t"), f64_from(3), "its value");
+    assert_eq(Evaluator_set_variable(e, "t", 0), 0, "bound again");
+    bits(e, "t", 0);
+    bits(e, "t+1", 0x3FF0000000000000);
+    var i = 0;
+    while (i < 6) {
+        var name = "pi";
+        if (i == 1) { name = "PI"; }
+        if (i == 2) { name = "e"; }
+        if (i == 3) { name = "E"; }
+        if (i == 4) { name = "tau"; }
+        if (i == 5) { name = "TAU"; }
+        var before = Evaluator_eval(e, name);
+        assert_eq(Evaluator_set_variable(e, name, f64_from(5)), 0 - 1, name);
+        assert_eq(Evaluator_get_variable(e, name), 0, name);
+        assert_eq(Evaluator_eval(e, name), before, name);
+        i = i + 1;
+    }
+    assert_eq(Evaluator_set_variable(e, "pie", f64_from(5)), 0, "pie is no constant");
+    bits(e, "pie", 0x4014000000000000);
+    assert_eq(Evaluator_set_variable(e, 0, f64_from(5)), 0 - 1, "no name");
+    return 0;
+}
+
+# x^n for an integer n is the f64 nearest to it, subnormal ones included; each
+# but the last two was an ulp off through 2.9.0. Expected: MPFR 4.2.
+fn test_integer_powers_rounded() {
+    var e = Evaluator_new();
+    bits(e, "9007199254740991^-1", 0x3CA0000000000001);
+    bits(e, "0.9999999999999999^-1", 0x3FF0000000000001);
+    bits(e, "1.0000000000032205^214888490138728", 0x7E557D7B5F405A6D);
+    bits(e, "0.07797772945024227^278", 0x0006AD60E22AEDAD);
+    bits(e, "2.670084627761523e-35^9", 0x0000014512A7552D);
+    bits(e, "(-0.12399996941693299)^340", 0x00042B7609EFB54F);
+    bits(e, "(-2.670084627761523e-35)^9", 0x8000014512A7552D);
+    bits(e, "134217729^2", 0x4350000004000000);
+    bits(e, "1.0000000000000002^9007199254740991", 0x401D8E64B8D4DDAA);
+    return 0;
+}
+
+# The middle two of an even count may add up to more than an f64 holds.
+fn test_median_range() {
+    var e = Evaluator_new();
+    bits(e, "median(1e308,1.7e308)", 0x7FE807E25B31820B);
+    bits(e, "median(-1e308,-1.7e308)", 0xFFE807E25B31820B);
+    bits(e, "median(1.7e308,1.7e308,-1,1.7e308)", 0x7FEE42D130773B76);
+    bits(e, "median(1.7976931348623157e308,1.7976931348623157e308)", 0x7FEFFFFFFFFFFFFF);
+    bits(e, "median(5e-324,1e-323)", 0x0000000000000002);
+    Evaluator_set_variable(e, "inf", 0x7FF0000000000000);
+    bits(e, "median(inf,1)", 0x7FF0000000000000);
+    bits(e, "median(1,-inf)", 0xFFF0000000000000);
+    return 0;
+}
+
+# Bits that differed between the processors, or lost a sign.
+fn test_nan_and_zero_bits() {
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "inf", 0x7FF0000000000000);
+    bits(e, "sqrt(-1)", 0x7FF8000000000000);
+    bits(e, "inf-inf", 0x7FF8000000000000);
+    bits(e, "0*inf", 0x7FF8000000000000);
+    bits(e, "fract(inf)", 0x7FF8000000000000);
+    bits(e, "mean(inf,-inf)", 0x7FF8000000000000);
+    bits(e, "median(inf,-inf)", 0x7FF8000000000000);
+    assert_eq(Evaluator_eval_partial(e, "sqrt(-1)"), 0x7FF8000000000000, "partial: sqrt(-1)");
+    assert_eq(Evaluator_eval_partial(e, "sqrt(0-1)/0"), 0x7FF8000000000000, "partial: a NaN beside an error");
+    assert_eq(eval_err(e), ABACO_ERR_DIV_ZERO, "and the error is kept");
+    assert_eq(Evaluator_eval_partial(e, "sqrt(-1)+"), 0x7FF8000000000000, "partial: sqrt(-1)+");
+    bits(e, "rad(-5e-324)", 0x8000000000000000);
+    bits(e, "rad(5e-324)", 0);
+    bits(e, "atan2(rad(-5e-324),-1)", 0xC00921FB54442D18);
+    return 0;
+}
+
+# One row for each branch of the evaluator that a 2.9.1 mutation run found
+# without one. Values: IEEE 754, C99 Annex F, hand arithmetic.
+fn test_plain_branches() {
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "inf", 0x7FF0000000000000);
+    Evaluator_set_variable(e, "nan", 0x7FF8000000000000);
+    bits(e, "TAU", 0x401921FB54442D18);
+    bits(e, "1\t+\n2\r", 0x4008000000000000);
+    # past 2^64 the exponent must stay huge, not wrap to 1
+    bits(e, "1e18446744073709551617", 0x7FF0000000000000);
+    bits(e, "50%+1", 0x3FF8000000000000);
+    bits(e, "50%/2", 0x3FD0000000000000);
+    bits(e, "50%%", 0x3F747AE147AE147B);
+    # what deg, rad and the hyperbolics pass through
+    bits(e, "deg(0-inf)", 0xFFF0000000000000);
+    bits(e, "rad(inf)", 0x7FF0000000000000);
+    bits(e, "rad(-0)", 0x8000000000000000);
+    var r = Evaluator_eval(e, "deg(nan)");
+    assert(f64_eq(r, r) == 0 && eval_err(e) == ABACO_ERR_NONE, "deg(NaN) is NaN");
+    bits(e, "asinh(inf)", 0x7FF0000000000000);
+    bits(e, "acosh(inf)", 0x7FF0000000000000);
+    bits(e, "atanh(1)", 0x7FF0000000000000);
+    bits(e, "atanh(0-1)", 0xFFF0000000000000);
+    # C99 F.10.4.4: +0, for -2^63 is even
+    assert_eq(eval_pow(0x7FF0000000000000, 0xC3E0000000000000), 0, "pow(+Inf, -2^63) = +0");
+    assert_eq(eval_pow(0xFFF0000000000000, 0xC3E0000000000000), 0, "pow(-Inf, -2^63) = +0");
+    ev_math_err("nextprime(0-5)", "nextprime(-5) is a math error");
+    ev_math_err("prevprime(0-5)", "prevprime(-5) is a math error");
+    ev_math_err("totient(0-5)", "totient(-5) is a math error");
+    assert_eq(ev_partial("2+pi+"), 0x401490FDAA22168C, "2+pi+ previews 2+pi");
+    assert_eq(ev_partial("2+max((7)"), f64_from(2), "2+max((7) previews 2");
+    return 0;
+}
+
 fn main() {
     alloc_init();
     println("=== abaco eval tests ===");
+    test_plain_branches();
     test_basic_arithmetic();
     test_power();
     test_factorial();
@@ -2664,6 +2803,11 @@ fn main() {
     test_nan_and_integer_args();
     test_evaluator_memory();
     test_functions_correctly_rounded();
+    test_grammar_rules();
+    test_variable_names();
+    test_integer_powers_rounded();
+    test_median_range();
+    test_nan_and_zero_bits();
     # Propagate failure to the process exit code. assert_summary() RETURNS
     # _assert_fail; discarding it and returning 0 made a red suite exit 0, and
     # CI gates on the exit code — so failures shipped green (fixed 2.4.4).

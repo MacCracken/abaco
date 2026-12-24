@@ -19,7 +19,7 @@ jobs:
     name: Build & Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
 
@@ -202,7 +202,7 @@ jobs:
           if [ -n "$dupes" ]; then echo "::error::duplicate bench names: $dupes"; exit 1; fi
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
           name: abaco-${{ github.sha }}
           path: |
@@ -220,7 +220,7 @@ jobs:
     name: aarch64 (qemu)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
 
@@ -275,7 +275,7 @@ jobs:
     name: Security Scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
       - name: Scan for dangerous patterns
@@ -319,20 +319,23 @@ jobs:
               FAIL=1
             fi
           }
-          # Process creation and signals: the stdlib wrappers by name and the
-          # raw x86_64 numbers (56 clone, 57 fork, 58 vfork, 59 execve, 62 kill,
-          # 322 execveat) or their SYS_ names. Through 2.4.8 the third pattern
-          # was `sys_system`, which names no function, and sys_execve /
-          # sys_fork / sys_kill went unscanned.
-          scan "process wrappers" '\bsys_(execve|execveat|fork|vfork|clone|kill|spawn)\s*\('
-          scan "raw process syscalls" 'syscall\(\s*(SYS_(EXECVE|EXECVEAT|FORK|VFORK|CLONE|KILL)\b|5[6-9]\b|62\b|322\b)'
+          # Process creation and signals: the stdlib's wrappers by name (sys_*, and
+          # lib/process.cyr's), called or taken by address, and any raw syscall at
+          # all: src/ has none, so a number written in hex, as an expression or under
+          # a name is caught too (through 2.9.0 only decimal numbers and SYS_ names).
+          W='(sys_(execve|execveat|fork|vfork|clone|clone3|kill|tgkill|spawn)|exec_[a-z_]+|run(_capture)?|proc_kill_tree|(async_)?spawn(_process)?|async_run_process)'
+          scan "process wrappers" "\\b$W\\s*\\(|&$W\\b"
+          scan "raw syscalls" '\bsyscall\s*\('
           scan "writes to /etc"  '"/etc/'
           scan "writes to /bin"  '"/bin/'
           scan "writes to /sbin" '"/sbin/'
-          # Sizes may be written in hex or with '_' separators (0x100000,
-          # 1_048_576) — through 2.4.8 only plain decimal was matched, so a
-          # 1 MiB buffer written either way passed. Hex is converted by hand:
-          # ubuntu's default awk is mawk, which has no strtonum.
+          # Local arrays of 64 KB or more. `var b[N]` is N bytes and `var b: T[N]`
+          # N elements of T (through 2.9.0 the typed form was not matched). N may be
+          # decimal, hex or with '_' separators, or a constant src/ defines as such
+          # a number (pass 1 collects those); any other size fails, since this scan
+          # cannot measure it. Hex is converted by hand: ubuntu's default awk is
+          # mawk, which has no strtonum. The result goes to a file, not through a
+          # pipe, so an awk that fails, fails the step.
           awk '
             function num(s,   i, v) {
               gsub(/_/, "", s)
@@ -342,12 +345,40 @@ jobs:
                 v = v * 16 + index("0123456789abcdef", tolower(substr(s, i, 1))) - 1
               return v
             }
-            /var [A-Za-z_][A-Za-z0-9_]*\[(0[xX][0-9A-Fa-f_]+|[0-9_]+)\]/ {
-              match($0, /\[(0[xX][0-9A-Fa-f_]+|[0-9_]+)\]/)
-              n = num(substr($0, RSTART + 1, RLENGTH - 2))
-              if (n >= 65536) print FILENAME":"FNR": large stack buffer ("n" bytes): "$0
-            }' src/*.cyr | tee /tmp/bigbuf.txt
-          [ -s /tmp/bigbuf.txt ] && FAIL=1
+            /^[ \t]*#/ { next }
+            pass == 1 {
+              if (match($0, /[A-Za-z_][A-Za-z0-9_]* = (0[xX][0-9A-Fa-f_]+|[0-9][0-9_]*);/)) {
+                split(substr($0, RSTART, RLENGTH - 1), kv, " = ")
+                if (!(kv[1] in val) || num(kv[2]) > val[kv[1]]) val[kv[1]] = num(kv[2])
+              }
+              next
+            }
+            {
+              rest = $0
+              while (match(rest, /var +[A-Za-z_][A-Za-z0-9_]* *(:[^];=[]+)?\[[^]]*\]/)) {
+                decl = substr(rest, RSTART, RLENGTH)
+                rest = substr(rest, RSTART + RLENGTH)
+                size = decl; sub(/^[^[]*\[ */, "", size); sub(/ *\]$/, "", size)
+                el = 1
+                if (decl ~ /:/) {
+                  el = 0
+                  if (decl ~ /: *[iu]8 *\[/) el = 1
+                  if (decl ~ /: *[iu]16 *\[/) el = 2
+                  if (decl ~ /: *[iuf]32 *\[/) el = 4
+                  if (decl ~ /: *([iuf]64|bool|cstring) *\[/) el = 8
+                  if (decl ~ /: *([iu]128|f64v2) *\[/) el = 16
+                  if (decl ~ /: *f64v4 *\[/) el = 32
+                  if (el == 0) { print FILENAME":"FNR": array element size is not known: "$0; continue }
+                }
+                if (size ~ /^(0[xX][0-9A-Fa-f_]+|[0-9][0-9_]*)$/) n = num(size) * el
+                else if (size in val) n = val[size] * el
+                else { print FILENAME":"FNR": array size is not a number or a constant of src/: "$0; continue }
+                if (n >= 65536) print FILENAME":"FNR": large stack buffer ("n" bytes): "$0
+              }
+            }' pass=1 src/*.cyr pass=2 src/*.cyr > /tmp/bigbuf.txt || {
+            echo "::error::the stack-buffer scan did not run"; FAIL=1; }
+          cat /tmp/bigbuf.txt
+          [ ! -s /tmp/bigbuf.txt ] || FAIL=1
           echo "security scan complete (fail: $FAIL)"
           exit $FAIL
 
@@ -355,7 +386,7 @@ jobs:
     name: Documentation
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
           persist-credentials: false
       - name: Check required files

@@ -4,7 +4,9 @@
 > [`../../CLAUDE.md`](../../CLAUDE.md); forward plan in [`roadmap.md`](roadmap.md);
 > per-tag history in [`../../CHANGELOG.md`](../../CHANGELOG.md).
 
-**Last updated:** 2026-12-23 (2.9.0 — **correctly rounded functions, exact evaluation, error places**, on **Cyrius 6.7.24**. `Evaluator_eval_exact` rounds the exact value of a whole expression once, over the new internal module `src/real.cyr` ([ADR 0005](../adr/0005-exact-evaluation.md)); the evaluator's functions of real numbers are the nearest f64, with the same bits on x86_64 and aarch64; `eval_err_at` / `eval_err_name` say where and about what; refused allocations are `ABACO_ERR_NOMEM` instead of a crash. The five issues in [`issues/`](issues/) are closed. [Review](../audit/2026-12-23-exact-evaluation-audit.md): 1 medium and 4 low, all fixed. **Open:** the P(-1) review of the 2.8.0 changes (the FFT); a bench-trail row, for the machine was too loaded to take one. Suite 2723 → **5189**)
+**Last updated:** 2026-12-24 (2.9.1 — **the P(-1) audit** of the whole project ([report](../audit/2026-12-24-audit.md)), the FFT of 2.8.0 included. `Evaluator_eval_exact` no longer gives a wrong value for numbers far outside the f64 range, and stops after a fixed amount of work; unit conversions are rounded once; refused memory and null texts are errors in every module; everyday expressions take 25–41 % fewer instructions and `is_prime` about half as many over all composites. No API added or removed but `UERR_NOMEM`. Suite 5189 → **7066**, `fuzz_dsp` new)
+
+**Previous:** 2026-12-23 (2.9.0 — **correctly rounded functions, exact evaluation, error places**, on **Cyrius 6.7.24**. `Evaluator_eval_exact` rounds the exact value of a whole expression once, over the new internal module `src/real.cyr` ([ADR 0005](../adr/0005-exact-evaluation.md)); the evaluator's functions of real numbers are the nearest f64, with the same bits on x86_64 and aarch64; `eval_err_at` / `eval_err_name` say where and about what; refused allocations are `ABACO_ERR_NOMEM` instead of a crash. The five issues in [`issues/`](issues/) are closed. [Review](../audit/2026-12-23-exact-evaluation-audit.md): 1 medium and 4 low, all fixed. Suite 2723 → **5189**)
 
 **Previous:** 2026-10-31 (2.8.0 — **the FFT**: radix-2 `fft` / `ifft` in place on split arrays with a caller-owned twiddle table (`fft_twiddles`, one table for every size up to it), `rfft` / `irfft` through the half-length transform, `stft_frame`, `magnitude_spectrum`, `power_spectrum` (SIMD) and `bin_frequency`. The butterflies of stages h ≥ 8 run through the `f64v_*` wrappers, bit-identical to scalar; 0.17–0.30 u·log₂ n against O(n²) long-double DFTs up to 16,384. The P(-1) review of the 2.7.0 changes ([report](../audit/2026-10-31-dsp-audit.md)) found 3 low and 6 info issues: `stddev` read 16 bytes below its buffer on a trailing Inf / NaN, `biquad_design` returned unstable sections as Ok at extremes (now Err), the window metrics overflowed at extreme scales (now scaled exactly), and coefficients near fs/2 were up to 77,269 ulp off (now ~2.4). Suite 2633 → **2723**)
 
@@ -40,7 +42,7 @@
 
 | What | Value |
 |------|-------|
-| abaco | **2.9.0** |
+| abaco | **2.9.1** |
 | Cyrius toolchain pin | **6.7.24** |
 | License | GPL-3.0-only |
 
@@ -71,8 +73,8 @@ directly**, not the deprecated back-compat aliases:
 
 | Was (6.0.x) | Now (6.2.x) | Canonical symbols abaco uses |
 |-------------|-------------|------------------------------|
-| `json`, `u128` | `bayan` (batched bundle) | `bayan_json_{parse,key,value}`, `bayan_u64_powmod` |
-| extended `math` | `ganita` (math bundle) | `f64_{a,}sinh/cosh/tanh`, `f64_asin/acos`, `f64_atan2`, `fibonacci`, `binomial` |
+| `json`, `u128` | `bayan` (batched bundle) | `bayan_json_{parse,key,value}`, `bayan_u64_{mulmod,powmod}` |
+| extended `math` | `ganita` (math bundle) | `ganita_f64_{exp,ln,log2,log10,pow,sin,cos,tan,asin,acos,atan,atan2,tanh}_cr` (2.9.0), plain `f64_{a,}sinh/cosh` and `f64_atanh` for results that need no rounding, `fibonacci` |
 | `math` (slim) | `math` | basics: `f64_sin/cos/sqrt/log`, constants, aarch64 polyfills (`f64_pow` lives in `ganita`, not here) |
 
 **Toolchain semantics abaco depends on** (the first four pinned by tests; the network one is not exercised):
@@ -102,7 +104,10 @@ directly**, not the deprecated back-compat aliases:
   `-D ABACO_TLS` needs ≥ 6.7.9 (≥ 6.6.13 at 2.4.13, when sigil 3.13.6 removed
   `_xp_init`).
 - The evaluator's functions are ganita's `ganita_f64_*_cr`, so the bundle needs
-  ≥ 6.7.19 since 2.9.0 (≥ 6.6.13 from 2.5.0, for `f64_tan`).
+  ≥ 6.7.19 since 2.9.0 (≥ 6.6.13 from 2.5.0, for `f64_tan`). Since 2.9.1 it needs
+  ≥ 6.7.21, for `str_builder_add_byte_a`, `str_builder_add_json_cstr_a` and
+  `vec_reserve_a`, which report refused memory, and `map_get_key`; every suite passes
+  there.
 - From 6.7.20 to 6.7.24 DCE refuses to emit some x86_64 programs, an evaluator
   program among them (cyrius issue 2026-12-23): build those with `CYRIUS_DCE=0`.
 - `sys_exit` is Linux's thread-only `exit`; a forked test child that may still
@@ -113,31 +118,31 @@ directly**, not the deprecated back-compat aliases:
 
 | Artifact | Size | Notes |
 |----------|------|-------|
-| `build/abaco` | ~25 KB | DCE smoke binary (`src/main.cyr`) — x86_64 ELF. **25,256 B** at 2.9.0/6.7.24 (bayan's Unicode tables are gone); 429,560 B at 2.8.0/6.7.18 (unchanged from 2.7.0: the smoke entry calls no FFT; 429,384 B at 2.6.0; 425,168 B at 2.5.2; 425,152 B at 2.5.1/6.7.18 — bayan's Unicode tables, ~341 KB of data; 83,704 B at 2.5.0/6.7.9; 83,720 B at 2.4.13/6.6.20; 81,184 B at 2.4.12/6.6.12; 81,048 B at 2.4.11; 81,936 B at 2.4.10; 81,480 B at 2.4.9; 77,000 B at 2.4.8; 76,992 B at 2.4.7; 79,032 B at 2.4.6/6.6.2; 619,576 B at 2.4.4/6.5.35 — 6.6.x DCE drops dead code instead of NOP-filling it) |
-| `dist/abaco.cyr` | ~446 KB (~11.3k lines) | Committed consumer bundle, regenerated by a bare `cyrius distlib` (flat `[lib]` since 2.4.6). **2.9.0: 446,163 B / 11,282 lines** (exact evaluation); 2.8.0 348,846 B / 8,529 lines (the FFT); 2.7.0 326,813 B / 7,939 lines (windows, metrics, biquads); 2.6.0 301,816 B / 7,369 lines (the new number theory); 2.5.2 280,073 B / 6,775 lines (Pollard–Brent rho); 2.5.1 (274,744 B / 6,618 lines) was identical to 2.5.0 but for the version header; 2.5.0 (the removed workarounds) was not byte-identical to 2.4.13 (286,298 B / 6,887 lines, opening with a 12-line `# Requires` block, 6.6.18), 2.4.12 (285,301 B / 6,864 lines; the `#ifdef ABACO_TLS` arms ship verbatim) or 2.4.11 (248,432 B / 6,047 lines; 2.4.10: 236,882 B / 5,779 lines) — most of the growth is comments recording what each fix replaced |
+| `build/abaco` | ~25 KB | DCE smoke binary (`src/main.cyr`) — x86_64 ELF. **25,256 B** at 2.9.0 and 2.9.1/6.7.24 (bayan's Unicode tables are gone); 429,560 B at 2.8.0/6.7.18 (unchanged from 2.7.0: the smoke entry calls no FFT; 429,384 B at 2.6.0; 425,168 B at 2.5.2; 425,152 B at 2.5.1/6.7.18 — bayan's Unicode tables, ~341 KB of data; 83,704 B at 2.5.0/6.7.9; 83,720 B at 2.4.13/6.6.20; 81,184 B at 2.4.12/6.6.12; 81,048 B at 2.4.11; 81,936 B at 2.4.10; 81,480 B at 2.4.9; 77,000 B at 2.4.8; 76,992 B at 2.4.7; 79,032 B at 2.4.6/6.6.2; 619,576 B at 2.4.4/6.5.35 — 6.6.x DCE drops dead code instead of NOP-filling it) |
+| `dist/abaco.cyr` | ~473 KB (~11.9k lines) | Committed consumer bundle, regenerated by a bare `cyrius distlib` (flat `[lib]` since 2.4.6). **2.9.1: 472,930 B / 11,893 lines** (the audit); 2.9.0 446,163 B / 11,282 lines (exact evaluation); 2.8.0 348,846 B / 8,529 lines (the FFT); 2.7.0 326,813 B / 7,939 lines (windows, metrics, biquads); 2.6.0 301,816 B / 7,369 lines (the new number theory); 2.5.2 280,073 B / 6,775 lines (Pollard–Brent rho); 2.5.1 (274,744 B / 6,618 lines) was identical to 2.5.0 but for the version header; 2.5.0 (the removed workarounds) was not byte-identical to 2.4.13 (286,298 B / 6,887 lines, opening with a 12-line `# Requires` block, 6.6.18), 2.4.12 (285,301 B / 6,864 lines; the `#ifdef ABACO_TLS` arms ship verbatim) or 2.4.11 (248,432 B / 6,047 lines; 2.4.10: 236,882 B / 5,779 lines) — most of the growth is comments recording what each fix replaced |
 | `dist/abaco.deps` | 12 leaves | Committed since 2.4.11: the stdlib modules the bundle needs, which a consumer's `cyrius deps` reads beside it and vendors. Since 2.4.13 (Cyrius 6.6.18) compile-verified: `math string result alloc ganita fmt bayan vec hashmap str io http` (2.4.11–2.4.12: 15, from `[deps].stdlib`, with `syscalls tagged fnptr net` and no `result`); CI fails if `assert` / `bench` / `args` reappear |
 | `cyrius.lock` | 39 lines | Committed. Hashes of the 38 vendored stdlib files plus the `cyrius 6.7.24` trailer (41 at 2.5.1–2.8.0; 33 at 2.4.13–2.5.0, `slice` and seven `unicode/` files joining at 2.5.1; 32 at 2.4.11–2.4.12; 36 until 2.4.11 dropped `args`, `args_win`, `assert`, `bench`; `poison` joined at 2.4.13); `cyrius deps --verify` checks `lib/` against it |
 
 ## Tests
 
-**5189 asserts, 0 failures** across 11 `.tcyr` files, on x86_64 and on aarch64
+**7088 asserts, 0 failures** across 11 `.tcyr` files, on x86_64 and on aarch64
 (`cyrius test --aarch64`, qemu — a CI lane since 2.4.10):
 
 | Suite | Asserts |
 |-------|---------|
-| `test_ai` | 401 |
-| `test_ccy_tls` | 86 |
+| `test_ai` | 953 |
+| `test_ccy_tls` | 87 |
 | `test_ccy_tls_libssl` | 7 |
-| `test_dsp` | 510 |
-| `test_eval` | 1544 |
-| `test_eval_errors` | 742 |
-| `test_eval_exact` | 1196 |
-| `test_integration` | 63 |
-| `test_ntheory` | 246 |
-| `test_simd` | 27 |
-| `test_units` | 367 |
+| `test_dsp` | 593 |
+| `test_eval` | 1680 |
+| `test_eval_errors` | 761 |
+| `test_eval_exact` | 1562 |
+| `test_integration` | 88 |
+| `test_ntheory` | 285 |
+| `test_simd` | 30 |
+| `test_units` | 1042 |
 
-- Fuzz harnesses: **4** (`fuzz/fuzz_{eval,ntheory,units,ai}.fcyr`) — clean at 20,000 iters.
+- Fuzz harnesses: **5** (`fuzz/fuzz_{eval,ntheory,units,ai,dsp}.fcyr`) — clean at 20,000 iters.
   Since 2.4.9 every invariant uses an oracle independent of the code under test,
   and each harness was shown to catch the 2.4.8 code or a targeted mutant
 - Benchmarks: 3 (`bench`, `bench_eval`, `bench_units`). ⚠ `bench_units` rows
@@ -160,8 +165,8 @@ through 2.4.8 this table said there were none):
 
 | Consumer | Domain | Status |
 |----------|--------|--------|
-| dhvani | Audio DSP | **live on 2.4.6** — `[deps.abaco] modules = ["dist/abaco.cyr"]` since its Cyrius port (on abaco 2.3.2). Calls `time_constant`, `amplitude_to_db` / `db_to_amplitude`, `db_gain_factor`, `f64_round_half_away`, … Must pass `f64_from(sample_rate)` to `time_constant` before taking 2.4.9 |
-| jalwa | Media player | **live on 2.4.6** — declares the bundle and also reaches abaco through dhvani's (graphic EQ → biquad) |
+| dhvani | Audio DSP | **live on 2.8.0** — `[deps.abaco] modules = ["dist/abaco.cyr"]` since its Cyrius port (on abaco 2.3.2). Calls `time_constant`, `amplitude_to_db` / `db_to_amplitude`, `db_gain_factor`, `f64_round_half_away`, … |
+| jalwa | Media player | **live on 2.8.0** — declares the bundle and also reaches abaco through dhvani's (graphic EQ → biquad) |
 | Abacus | Desktop calculator app | planned — will import `dist/abaco.cyr` (user-confirmed) |
 
 The 2.4.9 audit built both consumers against the 2.4.9 bundle: no new warnings,
@@ -564,7 +569,7 @@ geometry, calculus, numerical methods) — distinct domain, no abaco dependency.
   `-D ABACO_TLS`, with guards for each cyrius TLS defect it found (libssl
   refused, main-thread init, a per-fetch deadline, abaco's own iPAddress
   check), and files two more of them.
-- **2.4.13** (this release) pins **Cyrius 6.6.20**. The source barely changes
+- **2.4.13** pins **Cyrius 6.6.20**. The source barely changes
   (a null check after `bayan_json_parse`, `_xp_init` gone from
   `abaco_tls_init`); the stdlib does: ganita 1.2.14 moves eight evaluator
   functions — measured by a 97,944-record differential and scored against

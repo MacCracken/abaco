@@ -24,6 +24,13 @@ source. No magic numbers.
     (ψ₁₂ and ψ₁₃).
   - OEIS A014233, "Smallest odd number for which Miller-Rabin primality test
     on bases <= n-th prime does not reveal compositeness."
+  - **Fewer witnesses for a smaller n (2.9.1).** n < ψ_k that passes the first k
+    primes is prime, so `is_prime` returns after base 2, 3, 5, 7, 11, 13, 17 or 23
+    where n is below 2047, 1373653, 25326001, 3215031751, 2152302898747,
+    3474749660383, 341550071728321 or 3825123056546413051. ψ₁ to ψ₈ are Jaeschke's
+    (above); ψ₉ = ψ₁₀ = ψ₁₁ is from Jiang, Y. & Deng, Y. (2014). "Strong
+    pseudoprimes to the first eight prime bases." *Mathematics of Computation*
+    83(290), 2915–2924. doi:10.1090/S0025-5718-2014-02830-5
   - Avoids the random-witness weakness of Albrecht et al. (2018),
     "Prime and Prejudice: Primality Testing Under Adversarial Conditions"
     (ACM CCS 2018) — abaco's witness set is fixed and exact.
@@ -80,8 +87,10 @@ source. No magic numbers.
     §1.4.
 - **Integer roots (`isqrt`, `iroot`, `is_perfect_power`, 2.6.0)** — an f64
   estimate corrected both ways by exact, overflow-free comparisons of bᵏ
-  against n. A perfect power needs checking only at prime exponents k ≤ 61,
-  since m^(ab) = (m^a)^b.
+  against n (abaco's own; Newton's iteration on integers is the usual way). A
+  perfect power needs checking only at prime exponents k ≤ 61, since
+  m^(ab) = (m^a)^b.
+  - Cohen (1993), above, §1.7 (integer square roots and power detection).
 - **Multiplicative functions (`mobius`, `num_divisors`, `sum_divisors`,
   `carmichael`, 2.6.0)** — from one factorization (`_factor_pe`: trial
   division to 8191, then Pollard–Brent rho):
@@ -111,9 +120,8 @@ source. No magic numbers.
   any result above i64_MAX / k (C(62, 31) onward).
   - Knuth, D. E. *TAOCP Vol. 1* (3rd ed.), §1.2.6 (the factorial form, the
     symmetry C(n, k) = C(n, n − k), and the step from C(n, k) to C(n, k+1)).
-- **`mod_pow` with a negative exponent** — the exponent is the u64 bit pattern
-  e (as `bayan_u64_powmod`'s contract reads it): x^e = x^(e mod 2⁶³) · (x^(2⁶²))²
-  mod m, so the top bit is applied as two squarings rather than dropped.
+- **`mod_pow` with a negative exponent** — the exponent is read as a u64, as
+  `bayan_u64_powmod`'s contract says.
 
 ## DSP — `src/dsp.cyr`
 
@@ -201,8 +209,11 @@ source. No magic numbers.
   - **2.7.0 windows**, each symmetric and periodic under the same
     conventions: bit-exact symmetric on the integer 2n − d, and periodic(n, N)
     is symmetric(n, N + 1) bit for bit.
-    - **Nuttall** (4-term, continuous first derivative; −93 dB side lobes):
-      a = 0.3635819, 0.4891775, 0.1365995, 0.0106411.
+    - **Nuttall** (4-term, the lowest side lobes: −98 dB, falling 6 dB per
+      octave, since its ends are 0.00036 and not 0; Heinzel's Nuttall4c and
+      `scipy.signal.windows.nuttall`): a = 0.3635819, 0.4891775, 0.1365995,
+      0.0106411. Through 2.9.0 this line described another of his windows, the
+      one with a continuous first derivative.
     - **Blackman–Harris** (4-term, −92 dB): a = 0.35875, 0.48829, 0.14128,
       0.01168 (Harris 1978).
     - **Flat-top** (5-term): a = 0.21557895, 0.41663158, 0.277263158,
@@ -302,7 +313,8 @@ source. No magic numbers.
     bits as a size-n table. Each angle is reduced to its octant first, so cos
     and sin are only taken of (π/4)·(j/o) with j/o exact. The quarter turn is
     exact and the eighth turn is √½ on both sides. Over a 65,536 table the
-    twiddles are within 1.13 u of exact.
+    twiddles are within 1.13 u of exact in each component and 1.42 u in
+    modulus.
   - **Stages with half-length h ≥ 8** run their butterflies through the
     `f64v_*` batch wrappers, in chunks of 64 twiddles gathered once per
     stage. Every operation is the scalar path's, unfused and in the same
@@ -317,12 +329,13 @@ source. No magic numbers.
       im[n/2] are ignored.
   - **Error:** Higham bounds the radix-2 FFT at
     ‖ŷ − y‖ / ‖y‖ ≤ log₂(n)·η / (1 − log₂(n)·η), with η = μ + γ₄(√2 + μ) and
-    μ the twiddle error: about 6.7·u·log₂ n.
+    μ the twiddle error, a modulus (1.42 u): about 7.1·u·log₂ n.
     - **Measured:** against O(n²) DFTs in 80-bit long double, with each angle
       reduced exactly as (jk mod n)/n, and in 45-digit Decimal for n ≤ 64.
       Random complex input gives 0.17–0.30·u·log₂ n for n = 8..16,384, and
       2.40 u at 16,384. `rfft` is within 2.45 u, and `ifft∘fft` and
-      `irfft∘rfft` within 3.5 u. n ≤ 4 is exact.
+      `irfft∘rfft` within 3.5 u. n ≤ 4 multiplies only by 0 and ±1, so it is
+      exact whenever its sums are.
     - **Edges:** impulses, constants and alternating signs are exact or
       nearly so, and mixtures of 1e300 and 1e-300 are within 1.8 u. Subnormal
       input loses relative precision, as any f64 arithmetic does on the
@@ -375,9 +388,17 @@ source. No magic numbers.
 
 ## Units — `src/units.cyr`
 
+- **One rounding per conversion (2.9.1)** — (x + o₁)·F₁/F₂ − o₂ between two linear
+  units, and (F₁/F₂)/x with a reciprocal one, are formed in double-double and
+  rounded once: the low part of each factor is kept beside it, a product's error
+  comes from Dekker's two-product (1971, below under Evaluator), a sum's from
+  Knuth's two-sum (*TAOCP Vol. 2*, §4.2.2). Checked against exact fractions over
+  every pair of units: the nearest f64 in each of more than 500,000 cases whose result
+  is normal, with the f64 nearest to 273.15 as the kelvin's offset, where 2.9.0 missed
+  about one in five.
 - **SI definitions and exact conversion factors.** Every factor is built as one
-  ratio of two integers that are exact in f64, so it is the correctly rounded
-  value of the exact definition; `test_units::test_exact_factors` checks all
+  ratio of two integers, so it is the correctly rounded value of the exact
+  definition; `test_units::test_exact_factors` checks all
   of them bit-for-bit. Through 2.4.8 the US/imperial factors were 6-digit
   truncations (lb = 0.453592, so 1 cup = 15.999946 tbsp and torr = mmHg).
   - BIPM. *The International System of Units (SI)*, 9th ed. (2019).
@@ -404,7 +425,9 @@ source. No magic numbers.
     registered by name (`short_ton`, `long_ton`; 2.4.10).
   - Temperature: nothing is below absolute zero — 0 K = −273.15 °C =
     −459.67 °F (SI Brochure §2.3.1, the kelvin). A conversion from below it is
-    `UERR_CONVERT` (2.4.10), with a 1e-9 K margin for rounding.
+    `UERR_CONVERT` (2.4.10), with a 1e-12 K margin for rounding (1e-9 K
+    through 2.5.2). What the margin lets through is absolute zero: −459.67 °F
+    is 0 K (2.9.1; −5.7e-14 K before).
 - **Symbol case.** SI prefix and unit symbols are case-sensitive (m milli vs M
   mega; mHz vs MHz; Mm vs mm), and b is the bit where B is the byte, so a
   symbol matches only as written. Names, aliases and non-SI abbreviations
@@ -500,28 +523,33 @@ source. No magic numbers.
   negative exponent takes one Newton step on the pair's reciprocal; the result
   is scaled by 2^e once at the end. Against a 50-digit reference over 2990
   cases (including 10^k for k in −323..308) every normal result was correctly
-  rounded and one subnormal was 1 ulp off. Plain f64 squaring, used through
+  rounded and one subnormal was 1 ulp off. **Correctly rounded from 2.9.1:** the
+  pair's error grows with |n|, so where it could still change the rounding (Ziv's
+  test, below), or the result is subnormal, `ganita_f64_pow_cr` answers. Through
+  2.9.0, 214 of 120,000 powers chosen to be hard were one unit off. Plain f64 squaring, used through
   2.4.8, doubles its relative error at each step: up to 2.7 × 10⁹ ulp
   (1.0000000001^2⁴⁰), `10^k` disagreed with the literal `1ek`, and a negative
   power that is a representable subnormal came back 0.
   - Knuth, D. E. *The Art of Computer Programming, Vol. 2* (3rd ed.), §4.6.3
     (evaluation of powers; right-to-left binary method).
+  - Graillat, S. (2009). "Accurate floating-point product and exponentiation."
+    *IEEE Transactions on Computers* 58(7), 994–1000 (the double-double power and
+    its error).
   - 2.3.4 instead capped a linear loop at 1024 and handed the tail to
     `exp2(exp · log2|base|)`. That was wrong twice over: the band
     0.5 < |base| < 2 is still changing well past 1024 (so the cap cost up to
     ~493 ulps in a function whose purpose is exactness), and `exp2(log2(+Inf))`
     is NaN, so `(±Inf)^n` silently stopped being ±Inf. See
     `docs/audit/2026-08-13-fix-audit.md` R-1 / P-1.
-- **`pow` domain — negative base, non-integer exponent.** `eval_pow`'s
-  non-integer branch evaluates `exp2(exp · log2(|base|))`; `log2` requires a
-  positive argument, so the magnitude is taken. `x^y` for real `x < 0` and
+- **`pow` domain — negative base, non-integer exponent.** The non-integer branch
+  is `ganita_f64_pow_cr` (2.9.0; `exp2(exp · log2|base|)` through 2.8.0). `x^y` for real `x < 0` and
   non-integer `y` has **no real value** — the principal complex root
   `|x|^y · e^(iπy)` is off the real line for every non-integer `y` — so
   returning the magnitude's root is a wrong answer, not an approximate one.
   The branch returns a quiet NaN.
   - IEEE 754-2019, *Standard for Floating-Point Arithmetic*, §9.2 (`pow`:
     qNaN for a negative base with a finite non-integer exponent).
-  - ISO/IEC 9899:1999 (C99), Annex F.10.4.4 — the same domain rule. Its
+  - ISO/IEC 9899:1999 (C99), Annex F.9.4.4 (F.10.4.4 in C11) — the same domain rule. Its
     non-finite rows are a separate matter and are cited below.
   - Chosen over an `ABACO_ERR_MATH` evaluator error for internal consistency:
     `sqrt(-1)` already yields NaN, and `pow(x, 0.5)` is the same operation.
@@ -531,15 +559,12 @@ source. No magic numbers.
 - **`pow` non-finite operands — the C99 special-value table.** A non-finite
   operand is *not* a domain error: `pow` is defined on the extended reals by
   continuity, and the answers are finite infinities and zeros, not NaN. The
-  non-integer branch answers the table explicitly before it reaches
-  `exp2(exp · log2(|base|))`, because that expression cannot produce them —
-  `f64_exp2` returns NaN for every non-finite argument in this toolchain, and
-  `log2(+∞) = +∞` feeds it one. Nor can these operands reach the exact integer
-  path, where square-and-multiply would propagate ∞ and 0 correctly: `f64_to`
-  saturates to `i64_MIN` for `+∞`, `-∞` and NaN alike, so the
-  `f64_from(f64_to(y))` round-trip that classifies the exponent never succeeds
-  for one.
-  - ISO/IEC 9899:1999 (C99), Annex F.10.4.4 — the normative table.
+  non-integer branch answers the table explicitly before it calls
+  `ganita_f64_pow_cr`. These operands never reach the exact integer path:
+  `abaco_f64_to_i64` refuses ±∞ and NaN. (Through 2.8.0 the branch was
+  `exp2(exp · log2|base|)`, which cannot give these rows: ∞·0 is NaN, and through
+  Cyrius 6.6.0 `f64_exp2` was NaN for every non-finite argument.)
+  - ISO/IEC 9899:1999 (C99), Annex F.9.4.4 (F.10.4.4 in C11) — the normative table.
     `pow(x, ±∞)` splits on |x| against 1: `+∞` when the exponent's sign agrees
     with |x| > 1, `+0` when it does not. `pow(±∞, y)` splits on the sign of y.
     `pow(-1, ±∞) = 1` and `pow(+1, y) = 1` for every y, NaN included, are
@@ -582,7 +607,8 @@ source. No magic numbers.
     exact in f64, so a single multiplication is provably correctly rounded and
     no compensation is needed.
   - IEEE 754-2019 §3.3 (the exactly-representable decimal range).
-- **tan (stdlib `f64_tan`, ganita 1.2.11; abaco's own `_eval_tan` 2.4.10–2.4.13)** —
+- **tan (`ganita_f64_tan_cr` from 2.9.0; the stdlib `f64_tan` 2.5.0–2.8.0; abaco's
+  own `_eval_tan` 2.4.10–2.4.13)** — of the last two:
   fdlibm 5.3 `s_tan.c` + `k_tan.c` (FreeBSD
   msun): Cody–Waite / Payne–Hanek reduction by the stdlib's own fdlibm port
   `_f64_rem_pio2` (`lib/math.cyr`), then a 13-term odd minimax polynomial on
@@ -631,8 +657,9 @@ source. No magic numbers.
       squared as a double-double (Dekker's two-product);
     - Σd² is compensated.
 
-    It is within 1 ulp on every corpus, where 2.6.0 was 57–89 ulp off on data
-    spread less than an ulp of the mean.
+    Three roundings are left (the sum, the division, the square root), which keep
+    it within 1.5 ulp; the worst of 100,000 random cases was 1.10. 2.6.0 was 57–89
+    ulp off on data spread less than an ulp of the mean.
   - Knuth, D. E. (1997). *The Art of Computer Programming*, vol. 2, 3rd ed.,
     §4.2.2 (two-sum).
   - Dekker, T. J. (1971). "A floating-point technique for extending the
@@ -694,6 +721,10 @@ source. No magic numbers.
   - Intel® 64 and IA-32 Architectures SDM, Vol. 2, `CVTTSD2SI` — returns the
     integer indefinite `80000000_00000000H` when the invalid exception is
     masked.
+- **LaTeX text (`Value_to_latex`, `src/core.cyr`)** — the ten characters TeX reads
+  as commands are escaped, so that a text value is typeset as written.
+  - Lamport, L. (1994). *LaTeX: A Document Preparation System*, 2nd ed.,
+    Addison-Wesley, §2.2.1.
 - **Integer results must fit i64.** `binomial` / `choose` use
   `abaco_binomial` (see Number theory), which refuses a negative argument or a
   result past i64. `lcm` tests
@@ -715,24 +746,37 @@ muharrir (`scripts/oracle/exact/`), same author and licence.
   - Johansson, F. (2017). "Arb: efficient arbitrary-precision midpoint-radius
     interval arithmetic." *IEEE Transactions on Computers* 66(8), 1281–1292.
   - Ziv (1991), above.
+- **A limit on the work (2.9.1).** Each limb product, quotient step and gcd round
+  is counted, and at 2·10⁹ the evaluation stops with `ABACO_ERR_UNDECIDED`, about
+  2 s of a present-day core. It is a count and not a clock, so the same text gets
+  the same answer on every machine.
 - **No method decides equality** for these expressions, so there is a stated
   convention and `ABACO_ERR_UNDECIDED`.
   - Richardson, D. (1968). "Some undecidable problems involving elementary
     functions of a real variable." *Journal of Symbolic Logic* 33(4), 514–520.
-- **Naturals** in 28-bit limbs: division is algorithm D, powers are binary, the
-  square root is Newton's iteration on integers. The gcd is Lehmer's: Euclid's
-  quotients from the first 60 bits of both numbers for as long as those bits
-  decide them, about 28 bits of the numbers a round.
+- **Naturals** in 28-bit limbs: division is algorithm D, powers are binary. The
+  square root is Newton's iteration on integers, each step on twice as many of the
+  number's first bits as the one before (2.9.1), so that all of them cost about as
+  much as the last. The gcd is Lehmer's: Euclid's quotients from the first 60 bits
+  of both numbers for as long as those bits decide them, about 28 bits of the
+  numbers a round.
   - Knuth, D. E. *TAOCP Vol. 2* (3rd ed.), §4.3.1 (algorithm D), §4.5.2
     (algorithm L), §4.6.3 (powers).
   - Lehmer, D. H. (1938). "Euclid's algorithm for large numbers." *American
     Mathematical Monthly* 45(4), 227–233.
+  - Dickinson, M. The integer square root of CPython (3.8 and later),
+    `Modules/mathmodule.c`, `math_isqrt`; its comment has the proof that each step
+    is within 1 of the root.
 - **π** by Machin's formula, π/4 = 4·arctan(1/5) − arctan(1/239) (J. Machin,
   1706), and ln 2 = 18·artanh(1/26) − 2·artanh(1/4801) + 8·artanh(1/8749), which is
   the identity (27/25)⁹·(4800/4802)·(8750/8748)⁴ = 2. **Exponential, sine, cosine
   and arctangent** by argument reduction and the Taylor series, the logarithm by
   the one of artanh, each with the tail's bound in the radius; the hyperbolics and
-  their inverses from those.
+  their inverses from those. `_eval_hyper`'s loop at a rising precision ends: at an
+  algebraic argument other than the ones answered first, the value is
+  transcendental (Hermite–Lindemann), so it is never a tie between two f64s.
+  - Baker, A. (1975). *Transcendental Number Theory*, Cambridge University Press,
+    ch. 1.
   - Brent, R. P. & Zimmermann, P. (2010). *Modern Computer Arithmetic*, Cambridge
     University Press, ch. 4.
 - **tan at a pole** is ±∞ by the sign of the sine: IEEE 754-2019 §9.2, tanPi.
@@ -775,14 +819,14 @@ muharrir (`scripts/oracle/exact/`), same author and licence.
     server's identity is the requested host, matched against the
     certificate's DNS-ID (dNSName) or IP-ID (iPAddress) subjectAltName;
     the native backend enforces it (libssl's did not through Cyrius 6.6.12,
-    which is why abaco first refused that backend). §6.3 (RFC 6125 §6.2.1
+    which is why abaco first refused that backend). §6.4 (RFC 6125 §6.2.1
     before it): an IP-address reference identity matches an iPAddress entry
     only — never a dNSName, and a wildcard never matches an IP. Through
     Cyrius 6.6.12 the native `_tn_cert_san_match` also tried an IP-literal
     host against every dNSName, so abaco 2.4.12–2.4.13 re-checked the
     verified leaf for an IPv4 literal itself (`_ccy_cert_ip_san`, a DER walk
     of RFC 5280 §4.1 / §4.2.1.6 under X.690 §8.1); from 6.6.13 lib/tls.cyr
-    holds to §6.3 and 2.5.0 dropped the walk (cyrius issue
+    holds to §6.4 and 2.5.0 dropped the walk (cyrius issue
     `2026-10-01-tls-ip-literal-dnsname.md`).
   - RFC 8446 §5: a TLS 1.3 peer may receive an unprotected
     ChangeCipherSpec only between the first ClientHello and the peer's
@@ -809,7 +853,7 @@ muharrir (`scripts/oracle/exact/`), same author and licence.
   - RFC 9110 (2022), *HTTP Semantics* — §8.6 (Content-Length: 1*DIGIT; a
     list or differing values are invalid), §6.4 (content and its length),
     §15.4 (3xx: abaco follows no redirect), §7.2 (Host carries the port when
-    it is not the scheme's default), §4.2.4 (a fragment is never sent), §5.5
+    it is not the scheme's default), §7.1 (the target excludes a fragment), §5.5
     (CR, LF and NUL in a field value are invalid).
   - RFC 9112 (2022), *HTTP/1.1* — §6.1 (no Transfer-Encoding in answer to an
     HTTP/1.0 request), §6.3 (message body length), §5.1 (no whitespace
@@ -846,4 +890,3 @@ muharrir (`scripts/oracle/exact/`), same author and licence.
 | 1 lb | 0.45359237 kg (exact) | 1959 yard-and-pound agreement |
 | 1 US gallon | 3.785411784 L (exact) | 231 in³ |
 | g₀ | 9.80665 m/s² (exact) | 3rd CGPM (1901) |
-| log2(10) | 3.321928… | for `10^x = exp2(x·log2 10)` |

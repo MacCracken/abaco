@@ -1,6 +1,5 @@
 # abaco::eval - Expression evaluator
-# Ported from rust-old/src/eval.rs (1562 lines)
-# Recursive descent parser with 43+ math functions
+# Recursive descent parser with 56 functions.
 #
 # One parser, two arithmetics: Evaluator_eval computes in f64 as it parses, and
 # Evaluator_eval_exact runs the same parser over exact reals (src/real.cyr) and
@@ -121,9 +120,13 @@ fn _eval_alloc(a, size) {
     if (a != 0) { return arena_alloc(a, size); }
     return alloc(size);
 }
+#inline
 fn tok_type(toks, i) { return load64(toks + i * ABACO_TOK_SIZE); }
+#inline
 fn tok_val(toks, i) { return load64(toks + i * ABACO_TOK_SIZE + 8); }
+#inline
 fn tok_at(toks, i) { return load64(toks + i * ABACO_TOK_SIZE + 16); }
+#inline
 fn tok_set_at(toks, i, typ, val, at) {
     var t = toks + i * ABACO_TOK_SIZE;
     store64(t, typ);
@@ -135,8 +138,8 @@ fn tok_set(toks, i, typ, val) { return tok_set_at(toks, i, typ, val, 0); }
 
 # -- Evaluator state --
 # { variables_map, tokens, token_count, pos, error, depth, arena,
-#   error_offset, error_name, text, exact_reals, in_exact_pass }
-struct Evaluator { vars; toks; ntoks; pos; err; depth; arena; err_at; err_name; text; real; exact; }
+#   error_offset, error_name, text, exact_reals, in_exact_pass, text_length }
+struct Evaluator { vars; toks; ntoks; pos; err; depth; arena; err_at; err_name; text; real; exact; len; }
 
 # Build a fresh evaluator with empty variable map and no pending expression.
 # Call Evaluator_set_variable to install user vars, then Evaluator_eval.
@@ -158,6 +161,7 @@ fn Evaluator_new() {
     store64(e + 72, 0);
     store64(e + 80, 0);   # exact reals, created when first needed
     store64(e + 88, 0);
+    store64(e + 96, 0);
     return e;
 }
 
@@ -175,11 +179,17 @@ fn _eval_begin(e) {
 
 fn eval_arena(e) { return load64(e + 48); }
 
+#inline
 fn eval_vars(e) { return load64(e); }
+#inline
 fn eval_toks(e) { return load64(e + 8); }
+#inline
 fn eval_ntoks(e) { return load64(e + 16); }
+#inline
 fn eval_pos(e) { return load64(e + 24); }
+#inline
 fn eval_err(e) { return load64(e + 32); }
+#inline
 fn eval_depth(e) { return load64(e + 40); }
 
 # After a failure (eval_err(e) != ABACO_ERR_NONE): the byte of the expression's
@@ -202,15 +212,21 @@ fn eval_depth(e) { return load64(e + 40); }
 fn eval_err_at(e) { return load64(e + 56); }
 fn eval_err_name(e) { return load64(e + 64); }
 
+#inline
 fn eval_set_toks(e, t) { store64(e + 8, t); return 0; }
+#inline
 fn eval_set_ntoks(e, n) { store64(e + 16, n); return 0; }
+#inline
 fn eval_set_pos(e, p) { store64(e + 24, p); return 0; }
+#inline
 fn eval_set_err(e, err) { store64(e + 32, err); return 0; }
 fn eval_set_depth(e, d) { store64(e + 40, d); return 0; }
+#inline
 fn eval_advance(e) { store64(e + 24, load64(e + 24) + 1); return 0; }
 
 # 1 during a pass of Evaluator_eval_exact: every value is then the address of an
 # exact number (src/real.cyr), not an f64.
+#inline
 fn _eval_exact(e) { return load64(e + 88); }
 
 # The evaluator's exact reals, made when first needed, or 0 when the allocator
@@ -230,7 +246,7 @@ fn _eval_fail(e, err, i, name) {
     if (err == ABACO_ERR_NOMEM) { return _eval_fail_at(e, err, 0 - 1, 0); }
     var at = 0;
     if (i < eval_ntoks(e)) { at = tok_at(eval_toks(e), i); }
-    else { at = strlen(load64(e + 72)); }
+    else { at = load64(e + 96); }
     return _eval_fail_at(e, err, at, name);
 }
 fn _eval_fail_at(e, err, at, name) {
@@ -253,8 +269,12 @@ fn _eval_rewind(e, n) {
 # the map kept the caller's pointer, so reusing that buffer renamed or lost the
 # variable (2.4.9 audit).
 # Returns 0, or -1 with the variables unchanged when the allocator refuses a new
-# name's memory (2.9.0; through 2.8.0 that ended the program).
+# name's memory (2.9.0; through 2.8.0 that ended the program), and since 2.9.1
+# when there is no name or it is a constant's (_eval_constant): an expression
+# reads the constant, so through 2.9.0 a `tau` of 5 was bound and never used.
 fn Evaluator_set_variable(e, name, val) {
+    if (name == 0) { return 0 - 1; }
+    if (_eval_constant(name) != 0) { return 0 - 1; }
     # Rebinding updates the entry in place and keeps the copy made at the first
     # binding; copying on every call leaked 8+ bytes per call in a plot loop.
     var ep = _map_lookup(load64(e), name);
@@ -271,6 +291,15 @@ fn Evaluator_set_variable(e, name, val) {
     return map_set_a(default_alloc(), load64(e), own, val);
 }
 
+# The constant `name` as an f64, or 0 when it is none: pi, e and tau, in small
+# letters or capitals.
+fn _eval_constant(name) {
+    if (streq(name, "pi") == 1 || streq(name, "PI") == 1) { return CONST_PI; }
+    if (streq(name, "e") == 1 || streq(name, "E") == 1) { return CONST_E; }
+    if (streq(name, "tau") == 1 || streq(name, "TAU") == 1) { return CONST_TAU; }
+    return 0;
+}
+
 # Look up a previously-bound variable. Returns 0 if unbound.
 fn Evaluator_get_variable(e, name) {
     return map_get(load64(e), name);
@@ -280,10 +309,12 @@ fn Evaluator_get_variable(e, name) {
 # Tokenizer
 # ================================================================
 
+#inline
 fn is_digit(c) {
     if (c >= 48) { if (c <= 57) { return 1; } }
     return 0;
 }
+#inline
 fn is_alpha(c) {
     if (c >= 65) { if (c <= 90) { return 1; } }
     if (c >= 97) { if (c <= 122) { return 1; } }
@@ -294,6 +325,7 @@ fn is_alnum(c) {
     if (is_digit(c) == 1) { return 1; }
     return is_alpha(c);
 }
+#inline
 fn is_space(c) {
     if (c == 32) { return 1; }
     if (c == 9) { return 1; }
@@ -1026,7 +1058,9 @@ fn parse_number(input, start, len): (f64, i64) {
 # as a length. Cyrius 6.5.21 tuples made the honest shape expressible; abaco
 # cited this exact site in the proposal that asked for them.
 fn tokenize(input, toks): (i64, i64) {
-    var n, ok = _tokenize_a(0, input, toks);
+    var len = 0;
+    if (input != 0) { len = strlen(input); }
+    var n, ok = _tokenize_a(0, input, len, toks);
     if (ok != 1) { return (0, 0); }
     return (n, 1);
 }
@@ -1034,8 +1068,7 @@ fn tokenize(input, toks): (i64, i64) {
 # tokenize with its scratch drawn from arena `a` (0 = alloc). Returns
 # (token_count, 1), (the byte it stopped at, 0) for a text it refuses, or
 # (0, -1) when the allocator refused memory.
-fn _tokenize_a(a, input, toks): (i64, i64) {
-    var len = strlen(input);
+fn _tokenize_a(a, input, len, toks): (i64, i64) {
     var i = 0;
     var nt = 0;
 
@@ -1089,7 +1122,7 @@ fn _tokenize_a(a, input, toks): (i64, i64) {
                 else { i = i + 1; }
             }
             var ident_len = i - start;
-            # No builtin name is longer than 9 bytes; a longer identifier is a
+            # No builtin name is longer than 10 bytes; a longer identifier is a
             # variable at most, and past ABACO_MAX_IDENT it is refused so no
             # single request outgrows an arena chunk.
             if (ident_len > ABACO_MAX_IDENT) { return (start, 0); }
@@ -1179,9 +1212,9 @@ fn _implicit_mul_a(a, toks, nt): (i64, i64) {
 # Parser-recursion cap. `(((...)))` or `f(f(f(...)))` past this depth sets
 # ABACO_ERR_PARSE rather than recursing further and risking a native stack overflow
 # (SandboxJS GHSA-8pfc-jjgw-6g26, CPython #32758 / #95185 class).
-# At the cap a parse uses roughly 130-160 KB of native stack on x86_64 (~500 B
-# per level) and ~90 KB on aarch64, as measured by the 2.4.9 audit (this said
-# ~64 KB). Far below the default 8 MB main and 2 MB Cyrius thread stacks; a
+# At the cap a parse uses about 140 KB of native stack on x86_64 (~550 B per
+# level) and about 100 KB on aarch64, by painting the stack under 255 nested
+# abs( (2.9.1). Far below the default 8 MB main and 2 MB Cyrius thread stacks; a
 # consumer evaluating on a smaller worker stack should give it 256 KB or more.
 var ABACO_MAX_DEPTH = 256;
 
@@ -1311,9 +1344,10 @@ fn parse_term(e) {
 # 1.0000001^10000000 was 341,619 ulp off and 1.0000000001^1099511627776 2.7e9 —
 # and a negative exponent took 1/(x^|n|), which flushed representable subnormals
 # to 0 (10^(0-310), 2^(0-1074)) once x^|n| overflowed; 10^k disagreed with the
-# literal 1ek for 268 of k = 1..324 (2.4.9 audit). Results are correctly rounded
-# in the normal range; in the subnormal range the final scaling can add one more
-# rounding, so they are within 1 ulp there.
+# literal 1ek for 268 of k = 1..324 (2.4.9 audit). Results are correctly rounded:
+# where the pair's error leaves two candidates, or the result is subnormal and
+# scaling it would round again, ganita's power has the last word. Through 2.9.0
+# neither was looked at: 9007199254740991^(0-1) was 1 ulp from 1/9007199254740991.
 
 # 2^k as an f64, exactly, for -1022 <= k <= 1023.
 fn _f64_pow2i(k) {
@@ -1368,7 +1402,8 @@ fn _pow_scale(x, k) {
     return f64_mul(x, _f64_pow2i(k));
 }
 
-# x^n for finite x with x != 0, |x| != 1, and an integer n != 0.
+# x^n for finite x with x != 0, |x| != 1, and an integer n != 0 that an f64
+# holds.
 fn _pow_int_dd(x, n) {
     # _two_product's split constant is set lazily by _dd_init. The evaluator
     # always parses a literal first, but eval_pow is public, and called
@@ -1418,7 +1453,13 @@ fn _pow_int_dd(x, n) {
         rl = jl;
         re = je;
     }
-    return _pow_scale(f64_add(rh, rl), re) | sign;
+    # Ziv's test. Each step of the chain is within 2^-102 of its product, and a
+    # squaring doubles the error it is given, so what is left is within
+    # (2|n| + 64) * 2^-102 of the power; the slack is twice that.
+    var slack = f64_mul(f64_add(f64_abs(f64_from(n)), f64_from(64)), _f64_pow2i(0 - 100));
+    var r = f64_add(rh, f64_sub(rl, slack));
+    if (re >= 0 - 1022 && r == f64_add(rh, f64_add(rl, slack))) { return _pow_scale(r, re) | sign; }
+    return ganita_f64_pow_cr(ax, f64_from(n)) | sign;
 }
 
 # n! for 0 <= n <= 170, correctly rounded. Up to 20! the product is an exact
@@ -1869,7 +1910,7 @@ fn _eval_mod(a, b) {
 #     every integer exponent, and its shorter multiplication chain is more
 #     accurate than the 2.3.3 linear loop as well.
 #   - No non-finite hole. The 2.3.4 cap sent (+Inf)^n for n > 1024 into
-#     `exp2(log2(+Inf))` = `exp2(+Inf)`, which returns NaN — a silent wrong
+#     `exp2(log2(+Inf))` = `exp2(+Inf)`, which returned NaN — a silent wrong
 #     answer where 2.3.3 correctly gave +Inf. Squaring propagates Inf and 0
 #     the way IEEE-754 requires, with no special case needed.
 #
@@ -1886,7 +1927,7 @@ fn eval_pow(base, exp) {
 
     if (f64_eq(exp, zero) == 1) { return one; }
 
-    # pow(+/-0, y). C99 F.10.4.4 splits on the SIGN of y first. Through 2.4.3
+    # pow(+/-0, y). C99 F.9.4.4 splits on the SIGN of y first. Through 2.4.3
     # this returned +0 for EVERY y, so 0^(0-1) answered +0 where C99, IEEE
     # 754-2019 §9.2 and ganita all say +Inf — with eval_err = NONE, and
     # internally inconsistent besides, since an overflowing 2^10000 already
@@ -1998,7 +2039,7 @@ fn eval_pow(base, exp) {
     # be answered before that line ever runs. The non-finite patterns are
     # declared at the top of this function.
 
-    # ---- Non-finite operands: C99 F.10.4.4 / IEEE 754-2019 §9.2 ----
+    # ---- Non-finite operands: C99 F.9.4.4 / IEEE 754-2019 §9.2 ----
     #
     # Every non-finite operand lands in THIS branch, never the integer path
     # above: abaco_f64_to_i64 refuses +Inf, -Inf and NaN alike, so `is_int`
@@ -2093,11 +2134,11 @@ fn eval_pow(base, exp) {
     # with eval_err = NONE. The comment here named the problem and the code
     # then did not act on it.
     #
-    # IEEE 754-2019 §9.2 (and C99 F.10.4.4) require a quiet NaN for a negative
+    # IEEE 754-2019 §9.2 (and C99 F.9.4.4) require a quiet NaN for a negative
     # base with a non-integer exponent, which is what sqrt(-1) already returns
     # here — pow(x, 0.5) and sqrt(x) are the same operation and must not
     # disagree. NaN, not ABACO_ERR_MATH: eval_pow takes no evaluator handle, and
-    # ERR_MATH in this file guards INTEGER domains (factorial n<0, totient cap,
+    # ERR_MATH in this file guards INTEGER domains (factorial n<0,
     # fib>92), never an f64 one. Integer exponents return above with their sign
     # parity intact and never reach this line.
     #
@@ -2283,17 +2324,11 @@ fn parse_primary(e) {
             return value;
         }
         if (_eval_exact(e) == 1) { return _ex_name(e, name, pos); }
-        # Constants
-        if (streq(name, "pi") == 1) { return CONST_PI; }
-        if (streq(name, "PI") == 1) { return CONST_PI; }
-        if (streq(name, "e") == 1) { return CONST_E; }
-        if (streq(name, "E") == 1) { return CONST_E; }
-        if (streq(name, "tau") == 1) { return CONST_TAU; }
-        if (streq(name, "TAU") == 1) { return CONST_TAU; }
-        # Variable lookup
-        if (map_has(eval_vars(e), name) == 1) {
-            return map_get(eval_vars(e), name);
-        }
+        # No variable has a constant's name.
+        var bound = _map_lookup(eval_vars(e), name);
+        if (bound != 0) { return load64(bound + 8); }
+        var constant = _eval_constant(name);
+        if (constant != 0) { return constant; }
         _eval_fail(e, ABACO_ERR_UNKNOWN_VAR, pos, name);
         return f64_from(0);
     }
@@ -2302,7 +2337,7 @@ fn parse_primary(e) {
 }
 
 # ================================================================
-# Function dispatch (43+ functions)
+# Function dispatch (56 functions)
 # ================================================================
 
 # gcd_int — now delegated to stdlib gcd() from math.cyr (Cyrius 4.10.2+).
@@ -2527,7 +2562,13 @@ fn call_function(e, name, args, nargs) {
             }
             var mid1 = load64(args + (nargs / 2 - 1) * 8);
             var mid2 = load64(args + (nargs / 2) * 8);
-            return f64_div(f64_add(mid1, mid2), f64_from(2));
+            var mid = f64_div(f64_add(mid1, mid2), f64_from(2));
+            # A sum that overflows, unlike the median through 2.9.0: both are
+            # then above 2^968, and halving them first is exact.
+            if (f64_abs(mid) == 0x7FF0_0000_0000_0000) {
+                return f64_add(f64_div(mid1, f64_from(2)), f64_div(mid2, f64_from(2)));
+            }
+            return mid;
         }
         var is_std = 0;
         if (fid == EVF_STDDEV) { is_std = 1; }
@@ -2748,6 +2789,7 @@ fn _eval_hyper(e, fid, x, plain) {
 fn _eval_by_real(e, fid, x) {
     var c = _eval_real(e);
     if (c == 0) { eval_set_err(e, ABACO_ERR_NOMEM); return f64_from(0); }
+    _xr_begin(c);
     var prec = _XR_FIRST;
     loop {
         _xr_pass(c, prec, 0);
@@ -2785,7 +2827,11 @@ fn _eval_angle(e, fid, x, hi, lo) {
         if (r == f64_add(p, f64_add(q, slack))) { return r; }
     }
     if (f64_eq(f64_sub(x, x), f64_from(0)) == 0 || f64_eq(x, f64_from(0)) == 1) { return x; }
-    return _eval_by_real(e, fid, x);
+    # The exact reals have one zero: x's sign goes on it, as rounding has it.
+    # Through 2.9.0 rad of the smallest negative number was +0.
+    var y = _eval_by_real(e, fid, x);
+    if (y == 0) { return x & 0x8000_0000_0000_0000; }
+    return y;
 }
 
 # ================================================================
@@ -2798,13 +2844,25 @@ fn Evaluator_eval(e, expr) {
     if (_eval_read(e, expr) == 0) { return f64_from(0); }
     var result = parse_expr(e);
     _eval_end(e);
-    return result;
+    return _eval_nan(result);
+}
+
+# x, with the one quiet NaN for any: which NaN an operation makes depends on the
+# processor, and through 2.9.0 sqrt(0-1) had its sign bit set on x86_64 alone.
+fn _eval_nan(x) {
+    if (f64_eq(x, x) == 0) { return 0x7FF8_0000_0000_0000; }
+    return x;
 }
 
 # Start an evaluation of `expr`: its tokens, ready to be parsed. Returns how many
 # there are, or 0 with the error set.
 fn _eval_read(e, expr) {
+    # The text's length is measured once: through 2.9.0 the exact evaluator did
+    # so again at every literal of every pass.
+    var len = 0;
+    if (expr != 0) { len = strlen(expr); }
     store64(e + 72, expr);
+    store64(e + 96, len);
     eval_set_toks(e, 0);
     _eval_rewind(e, 0);
     var a = _eval_begin(e);
@@ -2812,7 +2870,7 @@ fn _eval_read(e, expr) {
     if (a != 0) { toks = _tok_alloc_a(a); }
     if (toks == 0) { return _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0); }
     eval_set_toks(e, toks);
-    var nt, tok_ok = _tokenize_a(a, expr, toks);
+    var nt, tok_ok = _tokenize_a(a, expr, len, toks);
     if (tok_ok < 0) { return _eval_fail_at(e, ABACO_ERR_NOMEM, 0 - 1, 0); }
     if (tok_ok == 0) { return _eval_fail_at(e, ABACO_ERR_PARSE, nt, 0); }
     if (nt == 0) { return _eval_fail(e, ABACO_ERR_INVALID, 0, 0); }
@@ -2840,17 +2898,19 @@ fn _tok_can_end(t) {
 
 # Evaluate a partial/incomplete expression for live-as-you-type feedback.
 #
-# The whole expression first, and it must use every token. Only when that runs
-# out of input (ABACO_ERR_PARSE / ABACO_ERR_INVALID) is the input treated as
-# unfinished: the trailing run of tokens that cannot end an expression (binary
-# operators, '(' and ',', and the name before a dropped '(') is dropped, any
-# parenthesis still open is closed, and the result is parsed again — "2+3*"
-# previews 5, "2*(3+4" previews 14, "2+sqrt(" 2. If closing a call still being
-# typed produces an unknown-name or arity error ("2+max(7" -> max(7), one
-# argument short), the prefix before that call is tried instead, at most
-# ABACO_PARTIAL_TRIES times. Any other semantic error (DIV_ZERO, MATH, an
-# unknown name or wrong arity with no call left open) is the answer, not a sign
-# the input is unfinished, and is returned as it is.
+# The whole expression first, and it must use every token: a complete one with
+# more behind it that cannot carry it on, such as "7," or "2 3", is
+# ABACO_ERR_PARSE as in Evaluator_eval. Only when it runs out of input
+# (ABACO_ERR_PARSE / ABACO_ERR_INVALID) is the input treated as unfinished: the
+# trailing run of tokens that cannot end an expression (binary operators, '('
+# and ',', and the name before a dropped '(') is dropped, any parenthesis still
+# open is closed, and the result is parsed again — "2+3*" previews 5, "2*(3+4"
+# previews 14, "2+sqrt(" 2. If closing a call still being typed produces an
+# unknown-name or arity error ("2+max(7" -> max(7), one argument short), the
+# prefix before that call is tried instead, at most ABACO_PARTIAL_TRIES times.
+# Any other semantic error (DIV_ZERO, MATH, an unknown name or wrong arity with
+# no call left open) is the answer, not a sign the input is unfinished, and is
+# returned as it is.
 #
 # Through 2.4.8 the fallback re-parsed EVERY shorter prefix: O(tokens^2) work, so
 # a pasted 2.7 KB input with a hundred capped totient() calls took 92 s here
@@ -2865,14 +2925,14 @@ fn Evaluator_eval_partial(e, expr) {
     var err = eval_err(e);
     if (err == ABACO_ERR_NONE) {
         _eval_end(e);
-        return result;
+        return _eval_nan(result);
     }
-    if (err != ABACO_ERR_PARSE && err != ABACO_ERR_INVALID) { return result; }
+    if (err != ABACO_ERR_PARSE && err != ABACO_ERR_INVALID) { return _eval_nan(result); }
 
     # Where the whole text failed: a prefix that fails to become an expression
     # reports that place, not one in the prefix.
     var err_at = eval_err_at(e);
-    var end = strlen(expr);
+    var end = load64(e + 96);
     var k = _partial_cut(toks, nt);
     var tries = 0;
     while (tries < ABACO_PARTIAL_TRIES) {
@@ -2908,7 +2968,7 @@ fn Evaluator_eval_partial(e, expr) {
             k = _partial_cut(toks, call_at);
             tries = tries + 1;
         } else {
-            return result;
+            return _eval_nan(result);
         }
     }
     _eval_fail_at(e, err, err_at, 0);
@@ -3012,6 +3072,7 @@ fn Evaluator_eval_exact(e, expr) {
     # The exponents met so far, as the last pass allows for them.
     var top = 0;
     var low = 0;
+    _xr_begin(c);
     loop {
         _xr_pass(c, prec, pass > 2);
         _eval_rewind(e, nt);
@@ -3026,9 +3087,21 @@ fn Evaluator_eval_exact(e, expr) {
             low = _xr_min(0 - load64(c + _XC_LOW), _XR_TOP);
             more = 1;
         }
+        # Below 2^-2200 the room for large numbers goes to the small ones.
+        if (0 - load64(c + _XC_LOW) > _XR_TOP && top < _XR_TOP) {
+            top = _XR_TOP;
+            more = 1;
+        }
         # The last pass is made again if it met an exponent no pass before had.
         if (code != _XR_RETRY && (code != _XR_UNDECIDED || pass < 3 || more == 0)) { return bits; }
+        if (_xr_spent(c) == 1) { return bits; }
         prec = _XR_SECOND;
+        # A second repeat allows for every exponent there may be, so there is no
+        # third: through 2.9.0 a text could ask for some forty.
+        if (pass > 3) {
+            top = _XR_TOP;
+            low = _XR_TOP;
+        }
         if (pass > 1) { prec = _XR_LAST + top + low; }
         pass = pass + 1;
     }
@@ -3089,18 +3162,20 @@ fn _ex_plain(v) { return load64(v + _XN_BALL) <= _XR_BALL; }
 # ---- the parser's steps ----
 
 fn _ex_literal(e, i) {
-    var text = load64(e + 72);
-    return _ex_end(e, _xr_decimal(load64(e + 80), text, tok_at(eval_toks(e), i), strlen(text)), i, 0);
+    var v = _xr_decimal(load64(e + 80), load64(e + 72), tok_at(eval_toks(e), i), load64(e + 96));
+    return _ex_end(e, v, i, 0);
 }
 
-# A constant or a variable, looked up in the order parse_primary has.
+# A variable or a constant, by the names parse_primary has.
 fn _ex_name(e, name, i) {
     var c = load64(e + 80);
     var v = 0;
-    if (streq(name, "pi") == 1 || streq(name, "PI") == 1) { v = _xr_pi(c); }
-    elif (streq(name, "e") == 1 || streq(name, "E") == 1) { v = _xr_exp(c, _xr_int(c, 1)); }
-    elif (streq(name, "tau") == 1 || streq(name, "TAU") == 1) { v = _xr_scale(c, _xr_pi(c), 1); }
-    elif (map_has(eval_vars(e), name) == 1) { v = _ex_from(c, map_get(eval_vars(e), name)); }
+    var bound = _map_lookup(eval_vars(e), name);
+    var constant = _eval_constant(name);
+    if (bound != 0) { v = _ex_from(c, load64(bound + 8)); }
+    elif (constant == CONST_PI) { v = _xr_pi(c); }
+    elif (constant == CONST_E) { v = _xr_exp(c, _xr_int(c, 1)); }
+    elif (constant == CONST_TAU) { v = _xr_scale(c, _xr_pi(c), 1); }
     else {
         _eval_fail(e, ABACO_ERR_UNKNOWN_VAR, i, name);
         return 0;
@@ -3142,7 +3217,9 @@ fn _ex_two(c, t, a, b) {
     if (t == TOK_SLASH) { return _xr_div(c, a, b); }
     if (t == TOK_POWER) { return _ex_pow(c, a, b); }
     # Floored, as _eval_mod: a - b*floor(a/b).
-    return _xr_sub(c, a, _xr_mul(c, b, _xr_floor(c, _xr_div(c, a, b))));
+    var r = _xr_sub(c, a, _xr_mul(c, b, _xr_floor(c, _xr_div(c, a, b))));
+    _xr_midway(c);
+    return r;
 }
 
 # a^b for real a and b, by eval_pow's table: 1 for b = 0, +Inf for 0 to a
@@ -3166,23 +3243,35 @@ fn _ex_pow(c, a, b) {
     }
     if (sign < 0 && whole == 0) { return _xr_other(c, _XR_SPECIAL, 0); }
     if (whole != 0 && load64(a + _XN_BALL) == _XR_RATIONAL && _xr_top(whole) <= 60) {
-        var r = _xr_power(c, a, _xr_magnitude(whole));
-        if (load64(whole + _XN_S) > 0) {
-            if (r != 0 || load64(c + _XC_CODE) != 0) { return r; }
-        } else {
-            if (load64(c + _XC_CODE) == _XR_HUGE) {
-                # 1 over a value past 2^(2^40): next to nothing.
-                store64(c + _XC_CODE, 0);
-                return _xr_speck(c);
-            }
-            if (r != 0 || load64(c + _XC_CODE) != 0) { return _xr_div(c, _xr_int(c, 1), r); }
+        # A negative power is one of 1/a, which is exact, so that a result past
+        # 2^(2^40) is seen to be: through 2.9.0 it was 1 over a power of a that
+        # was too small to follow, and 0.5^-2e12 was undecided.
+        var base = a;
+        if (load64(whole + _XN_S) < 0) { base = _xr_div(c, _xr_int(c, 1), a); }
+        if (base == 0) {
+            # 1/a itself is past it, and so is the power: positive for an even b
+            if (load64(whole + _XN_E) != 0) { store64(c + _XC_HUGE, 1); }
+            return 0;
+        }
+        var r = _xr_power(c, base, _xr_magnitude(whole));
+        if (r != 0 || load64(c + _XC_CODE) != 0) { return r; }
+    }
+    if (whole == 0 && load64(b + _XN_BALL) == _XR_RATIONAL) {
+        # b is 1/2
+        if (load64(b + _XN_E) == 0 - 1 && load64(b + _XN_S) > 0 && load64(b + _XN_D) == 0) {
+            if (_xr_nat_is_one(load64(b + _XN_N)) == 1) { return _xr_sqrt(c, a); }
         }
     }
-    if (whole == 0 && load64(b + _XN_BALL) == _XR_RATIONAL && load64(b + _XN_E) == 0 - 1) {
-        if (_xr_one(_xr_scale(c, b, 1)) == 1) { return _xr_sqrt(c, a); }
-    }
     # |a|^b = e^(b*ln |a|), negative for a negative a and an odd b.
-    var p = _xr_exp(c, _xr_mul(c, b, _xr_ln(c, _xr_abs(c, a))));
+    var x = _xr_mul(c, b, _xr_ln(c, _xr_abs(c, a)));
+    var p = 0;
+    if (load64(c + _XC_CODE) == _XR_HUGE && load64(c + _XC_HUGE) < 0) {
+        # e to less than -2^(2^39): next to nothing, not -Inf as through 2.9.0
+        store64(c + _XC_CODE, 0);
+        p = _xr_speck(c);
+    } else {
+        p = _xr_exp(c, x);
+    }
     if (sign < 0) {
         if (load64(whole + _XN_E) == 0 && load64(whole + _XN_S) != 0) {
             store64(c + _XC_HUGE, 0 - load64(c + _XC_HUGE));
@@ -3253,6 +3342,7 @@ fn _ex_stand(c, v) {
 # `^` its size against 1 and its parity. A value past 2^(2^40) with nothing but
 # reals beside it is followed no further.
 fn _ex_beyond(c, t, a, b) {
+    if (a == 0 || b == 0) { return 0; }
     var ak = load64(a + _XN_BALL);
     var bk = load64(b + _XN_BALL);
     if (ak != _XR_SPECIAL && bk != _XR_SPECIAL) { return _ex_refuse(c, _XR_UNDECIDED); }
@@ -3429,6 +3519,12 @@ fn _ex_int_fn(c, fid, args, n) {
         x[k] = w;
         k = k + 1;
     }
+    if (x[0] > 0 && (fid == EVF_TOTIENT || fid == EVF_MOBIUS || fid == EVF_NUMDIV || fid == EVF_SIGMA
+        || fid == EVF_CARMICHAEL)) {
+        # These factor x, in the fourth root of it: 4 ms for the longest.
+        _xr_charge(c, 140 << (_xr_bitlen(x[0]) / 4));
+        if (load64(c + _XC_CODE) != 0) { return 0; }
+    }
     var rt, r = _int_fn(fid, x[0], x[1], x[2]);
     if (is_ok(rt) == 0) { return _ex_refuse(c, ABACO_ERR_MATH); }
     return _xr_int(c, r);
@@ -3479,7 +3575,17 @@ fn _ex_atan2(c, a, b) {
     if (load64(c + _XC_CODE) != 0) { return 0; }
     if (right == 0) { return _xr_scale(c, _xr_mul(c, _xr_int(c, up), _xr_pi(c)), 0 - 1); }
     var r = _xr_int(c, 0);
-    if (up != 0) { r = _xr_atan(c, _xr_div(c, a, b)); }
+    if (up != 0) {
+        var q = _xr_div(c, a, b);
+        if (load64(c + _XC_CODE) == _XR_HUGE) {
+            # The atan of a quotient past 2^(2^39) is next to pi/2, with its sign.
+            store64(c + _XC_CODE, 0);
+            q = _xr_int(c, load64(c + _XC_HUGE));
+            r = _xr_add(c, _xr_scale(c, _xr_mul(c, q, _xr_pi(c)), 0 - 1), _xr_speck(c));
+        } else {
+            r = _xr_atan(c, q);
+        }
+    }
     if (right > 0) { return r; }
     if (up < 0) { return _xr_sub(c, r, _xr_pi(c)); }
     return _xr_add(c, r, _xr_pi(c));
@@ -3492,6 +3598,7 @@ fn _ex_mean(c, args, n) {
         sum = _xr_add(c, sum, load64(args + 8 * k));
         k = k + 1;
     }
+    _xr_midway(c);                                # the rest may have cancelled it
     return _xr_div(c, sum, _xr_int(c, n));
 }
 
@@ -3534,6 +3641,7 @@ fn _ex_order(c, args, n, j, k) {
         var low = load64(c + _XC_LOW);
         x = _xr_scale(c, _xr_add(c, x, load64(lo + 8 * k)), 0 - 1);
         y = _xr_scale(c, _xr_add(c, y, load64(hi + 8 * k)), 0 - 1);
+        _xr_midway(c);
         store64(c + _XC_TOP, top);
         store64(c + _XC_LOW, low);
     }

@@ -2,7 +2,7 @@
 
 Abaco is a single Cyrius module set with a flat namespace. It has no
 workspace, no sub-crates, no feature flags at link time. Consumers depend on
-the one bundle `dist/abaco.cyr` (all six modules, in `[lib]` order) through
+the one bundle `dist/abaco.cyr` (all seven modules, in `[lib]` order) through
 `[deps.abaco]`; see [`guides/consuming-abaco.md`](guides/consuming-abaco.md).
 
 ## Module layout
@@ -31,12 +31,13 @@ abaco
 ## Dependencies
 
 ```
-ai.cyr     ──► eval.cyr ──► real.cyr
-                  └──────► dsp.cyr ──► ntheory.cyr ──► core.cyr
-               units.cyr ─► core.cyr
+ai.cyr ──► eval.cyr ──► real.cyr
+              │  └────► dsp.cyr ──────► core.cyr
+              └───────► ntheory.cyr ──► core.cyr
+units.cyr ────────────────────────────► core.cyr
 ```
 
-Everything depends on `core.cyr`. `ai.cyr` is the only module that
+Every module but `real.cyr` uses `core.cyr`. `ai.cyr` is the only module that
 depends on the HTTP + JSON stdlib; everything else is pure compute.
 
 ## Key design decisions
@@ -65,7 +66,7 @@ explicit, not hidden behind a wrapper type.
 
 ### Error handling via tagged values or error-slot state
 Two idioms coexist:
-1. **Return tagged values** — `Ok(v)` / `Err(e)` from `lib/tagged.cyr`,
+1. **Return tagged values** — `Ok(v)` / `Err(e)` from `lib/result.cyr`,
    read with the two-value destructure:
    `var t, v = prev_prime(n); if (is_ok(t) == 1) { ... v ... }`.
    Used by `prev_prime`, `abaco_binomial`, `abaco_f64_to_i64`,
@@ -130,10 +131,10 @@ byte of the text it is about and `eval_err_name` the name, if there is one.
 
 | Module  | Error type    | Values |
 |---------|---------------|--------|
-| units   | UnitErr       | UERR_NONE / UERR_UNKNOWN / UERR_INCOMPAT / UERR_CONVERT |
+| units   | UnitErr       | UERR_NONE / UERR_UNKNOWN / UERR_INCOMPAT / UERR_CONVERT / UERR_NOMEM (2.9.1) |
 | eval    | EvalErr       | ABACO_ERR_NONE / DIV_ZERO / UNKNOWN_FN / UNKNOWN_VAR / PARSE / MATH / INVALID / ARITY (2.4.10) / NOMEM / UNDECIDED (2.9.0) |
-| ai      | AiError       | AI_OK / AI_ERR_PARSE / AI_ERR_UNSUPPORTED / AI_ERR_CURRENCY / AI_ERR_HTTP / AI_ERR_TLS (2.4.12: HTTPS unavailable — including a build without `-D ABACO_TLS` — or the TLS layer refused: certificate, name, protocol; a network failure or timeout during HTTPS stays AI_ERR_HTTP) |
-| ntheory | tagged Result | Ok / Err (from `lib/tagged.cyr`) |
+| ai      | AiError       | AI_OK / AI_ERR_PARSE / AI_ERR_UNSUPPORTED (reserved, never set) / AI_ERR_CURRENCY / AI_ERR_HTTP / AI_ERR_TLS (2.4.12: HTTPS unavailable — including a build without `-D ABACO_TLS` — or the TLS layer refused: certificate, name, protocol; a network failure or timeout during HTTPS stays AI_ERR_HTTP) |
+| ntheory | tagged Result | Ok / Err (from `lib/result.cyr`) |
 
 ## Consumer layering
 

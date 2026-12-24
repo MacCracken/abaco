@@ -61,7 +61,7 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "tagged",
 
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.9.0"
+tag = "2.9.1"
 modules = ["dist/abaco.cyr"]   # self-contained library bundle
 ```
 
@@ -70,7 +70,7 @@ stdlib modules the bundle needs — and vendors those too, so from 2.4.11 the
 `[deps] stdlib` line above is optional (repeating it is harmless: each module
 is vendored once). Keep it for a tag before 2.4.11, or if you include
 `dist/abaco.cyr` without `cyrius deps`. There is nothing to `include` from
-abaco's `src/`. The bundle needs Cyrius ≥ 6.7.19 (also with
+abaco's `src/`. The bundle needs Cyrius ≥ 6.7.21 (also with
 `-D ABACO_TLS`, below). Then call the public API directly:
 
 ```cyr
@@ -105,10 +105,14 @@ fn main() {
 }
 ```
 
+In an expression `a % b` is the floored modulo, with b's sign, and a `%` at the end or
+before `+ - * / % , )` is percent: `7 % 3` is 1, `50%` is 0.5. A negative b therefore
+needs parentheses: `7 % (-3)` is −2, but `7 % -3` is 7 % − 3 = −2.93.
+
 See [`programs/basic.cyr`](programs/basic.cyr) for a runnable end-to-end
 example.
 
-### HTTPS currency fetch (opt-in, 2.4.12; Cyrius ≥ 6.7.9 from 2.5.0, ≥ 6.7.18 recommended)
+### HTTPS currency fetch (opt-in, 2.4.12; Cyrius ≥ 6.7.21)
 
 `CurrencyCache_fetch` over `https://` needs Cyrius's TLS stack, which is large,
 so abaco does not pull it in: without the define below an `https://` base URL is
@@ -169,8 +173,8 @@ fn main() {
   after.
 
 Details and error codes: [`docs/guides/consuming-abaco.md`](docs/guides/consuming-abaco.md)
-(the 2.4.12, 2.5.0 and 2.5.1 upgrade notes; 2.5.1 lists the Cyrius 6.7.18 TLS
-advisories behind the ≥ 6.7.18 recommendation).
+(the 2.4.12, 2.5.0 and 2.5.1 upgrade notes; 2.5.1 lists the TLS advisories that
+Cyrius 6.7.18 fixed).
 
 ## Supported functions (56)
 
@@ -216,7 +220,7 @@ headless, stable, and reusable.
 ## Status
 
 - **v2.0.0** — Rust → Cyrius port complete (breaking: not a Rust crate anymore)
-- 11 test suites, 4 fuzz harnesses (eval, ntheory, units, ai) and a benchmark
+- 11 test suites, 5 fuzz harnesses (eval, ntheory, units, ai, dsp) and a benchmark
   CSV trail (`bench-history.csv`). Current counts, version, binary size and
   consumers are in [`docs/development/state.md`](docs/development/state.md).
 

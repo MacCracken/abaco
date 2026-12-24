@@ -55,3 +55,13 @@ A non-integer exponent no longer goes through `exp2(y · log2 |x|)`, which lost 
 to 302 ulp to the rounding of the logarithm. It ends in `ganita_f64_pow_cr`
 (Cyrius 6.7.19 and later), the f64 nearest to the exact power. Whole exponents
 keep `_pow_int_dd`.
+
+## Update — 2.9.1: whole exponents too
+
+A double-double pair has about fifty bits to spare and loses one of them for each
+doubling of |n|, so close to a tie between two f64s it could still round the wrong
+way, and a subnormal result was rounded twice: of 120,000 powers chosen to be hard
+(large |n|, results at the edge of the subnormals, x = 2^k − 1), 214 were one unit
+off. `_pow_int_dd` now tests whether its error could change the rounding (Ziv 1991)
+and, when it could, or when the result is subnormal, asks `ganita_f64_pow_cr`.
+Every `x^n` is the f64 nearest to the power.

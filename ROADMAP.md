@@ -46,7 +46,7 @@
 - ~~**Tuple returns**~~ — Cyrius 6.5.21 added tuples; eval uses them (`_two_product`, `parse_number`, `_pow_int_dd`). pan/crossfade keep their output pointers for API stability.
 - ~~**asin/acos/atan**~~ — the evaluator calls the stdlib `f64_asin` / `f64_acos` / `f64_atan`.
 - ~~**sinh/cosh/tanh**~~ — stdlib `lib/math.cyr` since 2026-04-14.
-- ~~**u128 / is_prime perf**~~ — `mod_pow` delegates to the stdlib powmod (hardware 128-bit multiply on x86_64): `u64_powmod` since the Cyrius 4.8.5 collapse, `bayan_u64_powmod` since 2.3.0. aarch64 is still bit-serial in bayan; tracked in `docs/development/roadmap.md`.
+- ~~**u128 / is_prime perf**~~ — `mod_pow` delegates to the stdlib powmod (hardware 128-bit multiply on x86_64): `u64_powmod` since the Cyrius 4.8.5 collapse, `bayan_u64_powmod` since 2.3.0. aarch64 was bit-serial through bayan 1.5.9; since then it divides in registers (four `udiv`).
 - ~~**256 function limit**~~ — Cyrius raised it to 1024 in v1.9; no longer a constraint.
 
 ## Hardening — Completed 2026-04-14
@@ -95,26 +95,21 @@ Full report: [`docs/audit/2026-04-14.md`](docs/audit/2026-04-14.md).
       carries a full invariant block (HTTPS, CRLF guard, 64 KB cap,
       `base_url` trust, rate sanity).
 
-### Still open from audit
+### Open after the audit, closed since
 
 - [x] **MED-4** — `bayan_json_parse` is a flat scanner (verified 2.4.4); the
       rates object is depth-capped at 8 since 2.3.x and must be flat since 2.4.9.
-- [ ] **LOW-8** Audit `lib/hashmap.cyr` for per-process seed / SipHash-class
-      hash. Upstream concern — file against cyrius stdlib when picked up.
+- [x] **LOW-8** — `lib/hashmap.cyr` hashes with a per-process seed since Cyrius
+      6.5.39 (`lib/hashseed.cyr`).
 - [x] **LOW-9b** — `test_ccy_truncated_body` (lying length) and
       `test_hashmap_collisions` (200 keys through grow) landed.
 
-### Upstream stdlib fixes to recommend
+### Upstream stdlib fixes recommended, all shipped
 
-Add to `cyrius/docs/issues/stdlib-math-recommendations-from-abaco.md`:
-
-- [ ] **lib/http.cyr** `_http_parse_url` / `_http_build_request` should
-      sanitise host + path bytes (reject `\r\n` / `< 0x20` / `0x7F`).
-      We guard at the abaco boundary, but stdlib should not require
-      callers to do so.
-- [ ] **lib/tls.cyr** integration — abaco can't route through TLS
-      without a stable API; once it has one, replace the plaintext
-      `http_get` call in `CurrencyCache_fetch`.
+- [x] **lib/http.cyr** — `_http_parse_url` refuses every control byte, the space and
+      DEL. abaco keeps its own guard.
+- [x] **lib/tls.cyr** — `CurrencyCache_fetch` fetches over HTTPS since 2.4.12, when
+      built with `-D ABACO_TLS`; plaintext is for a loopback server only.
 
 ## Cyrius 4.8.5 collapse — Completed 2026-04-14
 
@@ -140,10 +135,9 @@ abaco collapses and measured wins:
 - [x] **P3-2** `u64_powmod` replaces local `mod_pow` (same as P1-1).
 - [x] Cyrius version pin: `4.8.3` → `4.8.5`.
 
-### Deferred to 4.8.6
-- [ ] **P2-2** `f64_parse` — deferred by cyrius per its 4.8.5 release notes.
-      Our `_nl_parse_f64` stays until the stdlib variant lands with the
-      full IEEE 754 grammar (scientific notation, NaN/Inf tokens).
+### Deferred at 4.8.5
+- [x] **P2-2** `f64_parse` — in the stdlib since (`lib/math.cyr`). abaco keeps its own
+      `parse_number`, which `_nl_parse_f64` calls (2.5.0).
 
 ### Bench script fix (2026-04-14)
 - [x] `scripts/bench-history.sh` no longer uses `set -o pipefail` — SIGPIPE

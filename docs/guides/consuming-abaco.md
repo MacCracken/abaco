@@ -1,6 +1,6 @@
 # Consuming abaco
 
-How to depend on abaco from another Cyrius project (hisab, dhvani, the Abacus
+How to depend on abaco from another Cyrius project (dhvani, jalwa, the Abacus
 desktop app, …). abaco ships a single self-contained bundle, `dist/abaco.cyr` —
 that file *is* the public surface (see
 [ADR 0001](../adr/0001-dist-bundle-distribution.md)).
@@ -12,7 +12,7 @@ In your project's `cyrius.cyml`:
 ```toml
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.9.0"                 # pin to a released tag, never a branch
+tag = "2.9.1"                 # pin to a released tag, never a branch
 modules = ["dist/abaco.cyr"]  # the bundle is the only file you name
 ```
 
@@ -48,7 +48,7 @@ a binary that never fetches. `bayan` is needed regardless, for
 HTTPS adds it, together with `-D ABACO_TLS` — see the 2.4.12 note under
 [Upgrading](#upgrading), and the 2.5.0 note for what has changed since.
 
-The bundle needs Cyrius ≥ 6.7.19 (2.9.0 note under [Upgrading](#upgrading)).
+The bundle needs Cyrius ≥ 6.7.21 (2.9.1 note under [Upgrading](#upgrading)).
 
 > **Changed at 6.2.x** — the standalone `json` and `u128` modules were folded
 > into **`bayan`**, and the extended transcendentals abaco calls
@@ -74,6 +74,7 @@ fn main() {
     # Unit conversion
     var r = UnitRegistry_new();
     var km = UnitRegistry_convert(r, f64_from(5), "mi", "km");  # 5 mi -> km
+    if (reg_err(r) != UERR_NONE) { return 1; }     # a refused one returns 0.0
 
     # Number theory
     var p = is_prime(1000000007);                  # -> 1
@@ -89,7 +90,7 @@ fn main() {
 | Domain | Entry points | Module |
 |--------|-------------|--------|
 | Expressions | `Evaluator_new`, `Evaluator_set_variable`, `Evaluator_eval`, `Evaluator_eval_exact`, `Evaluator_eval_partial`; after one, `eval_err`, `eval_err_at`, `eval_err_name` | `eval` |
-| Units | `UnitRegistry_new`, `UnitRegistry_convert`, `UnitRegistry_find`, `UnitRegistry_list` | `units` |
+| Units | `UnitRegistry_new`, `UnitRegistry_convert`, `UnitRegistry_find`, `UnitRegistry_list`; after a conversion, `reg_err`: `UERR_NONE`, `UERR_UNKNOWN` (no such unit), `UERR_INCOMPAT` (two categories), `UERR_CONVERT` (outside the unit's domain) or `UERR_NOMEM` | `units` |
 | Number theory | `is_prime`, `next_prime`, `prev_prime`, `factor`, `totient`, `mod_pow`, `mod_inverse`, `crt`, `jacobi`, `isqrt`, `iroot`, `is_perfect_power`, `mobius`, `num_divisors`, `sum_divisors`, `carmichael`, `primitive_root`, `abaco_binomial` | `ntheory` |
 | DSP | windows (`window_hann` … symmetric, for FIR design; `window_hann_periodic` … DFT-even, for FFT / STFT), window metrics (`window_enbw` …), biquads (`biquad_design`, `biquad_response`, `biquad_process`), the FFT (`fft_twiddles`, `fft`, `ifft`, `rfft`, `irfft`, `stft_frame`, `magnitude_spectrum`, `power_spectrum`, `bin_frequency`), `amplitude_to_db`, MIDI↔freq, interpolation, chromagram, batch ops — every value argument an **f64 bit pattern** (`time_constant(f64_from(10), f64_from(48000))`, not `48000`), a sample count included (`samples_to_ms(f64_from(441), f64_from(44100))`; `ms_to_samples` returns an f64 too); the plain integers are window indices and sizes (`window_hann(n, size)`), batch lengths `n`, buffer and out pointers, pitch-class numbers and the octave `freq_to_octave` returns | `dsp` |
 | Values | `Value_*`, `Unit`, `ConversionResult` | `core` |
@@ -101,6 +102,44 @@ Bump the `tag` and run `cyrius deps`. abaco follows SemVer (post-1.0): patch and
 minor bumps are source-compatible; a major bump documents breaking changes in
 [`CHANGELOG.md`](../../CHANGELOG.md) with a migration section.
 
+### 2.9.1 — the P(-1) audit's fixes
+
+Source-compatible; no function was added or removed for you to act on. What you may
+notice:
+
+- **Cyrius ≥ 6.7.21** (2.9.0: ≥ 6.7.19), for the stdlib calls that report refused
+  memory instead of ending the process.
+- **Unit conversions return the f64 nearest to the exact result**, so many change in
+  the last digit: 1 ft is 12 in (it was 12.000000000000002), 37 °C is 98.6 °F, and
+  1e308 km is 6.2e307 mi instead of Inf. From or to K, exact means with the f64 nearest
+  to 273.15 as the offset, which is 2.3e-14 low: 300 K is still 26.850000000000023 °C,
+  and 80.33000000000004 °F.
+- **`Evaluator_set_variable` returns −1 for `pi`, `PI`, `e`, `E`, `tau` and `TAU`.**
+  It said 0 before, and expressions went on using the constant.
+- **A NaN from the `Evaluator_eval` functions is always 0x7FF8000000000000**, on every
+  target. Other functions return the NaN that the processor makes, whose sign differs
+  between x86_64 and aarch64.
+- **A text of 0 is an error** (`ABACO_ERR_INVALID`, −1, `AI_ERR_*` or 0 by the
+  function) where it was a crash, and so is refused memory: `UnitRegistry_new`,
+  `UnitRegistry_list`, `Value_to_latex`, `Unit_new`, `factor` and the `ai`
+  constructors return 0. Two exceptions: `CalcHistory_push` takes a 0 for an empty
+  text, and `str_lower` and `str_upper` still need one.
+- **One error code** at the end of `UnitErr`: `UERR_NOMEM` (4).
+- **`reg_add` and `reg_add_inv` return −1**, and register nothing, for a null name or
+  symbol, a factor that is 0 or not finite (for `reg_add_inv`, not > 0) or an
+  offset that is not finite.
+- **`Evaluator_eval_exact` stops after a fixed amount of work**, about 2 s, with
+  `ABACO_ERR_UNDECIDED`. No everyday text comes near it.
+- **`Evaluator_eval_exact` takes no two numbers for equal once a number past 2^2200**
+  (about 10^662) was met on the way, the squares inside `asinh` and `stddev` and the
+  scale of a literal with 948 decimal places included. A `floor`, `sign` or comparison
+  that rests on such an equality is `ABACO_ERR_UNDECIDED`; 2.9.0 guessed, and was
+  sometimes wrong.
+- **Currency**: in a plaintext base URL a port, if there is one, is 1 to 65535, and only
+  the end or `/` may follow it; a reply with an empty `base`, a raw control byte in any
+  string, or `base`, `rates` or a currency twice (also as `EUR` and `eur`, where both
+  have a usable rate and no escapes), is `AI_ERR_CURRENCY`.
+
 ### 2.9.0 — exact evaluation, correctly rounded functions, error places
 
 - **Cyrius ≥ 6.7.19**, for ganita's correctly rounded functions. From 6.7.20 to
@@ -111,7 +150,8 @@ minor bumps are source-compatible; a major bump documents breaking changes in
   rounded once: `0.1+0.2` is 0.3 and `sin(pi)` 0. Read `eval_err` after it as after
   `Evaluator_eval`; `ABACO_ERR_UNDECIDED` is its own. It costs 5–60 µs for everyday
   expressions and rarely more than 1 ms, but a hostile text of 1,024 tokens can
-  take about 0.5 s. A variable is the f64 you set: 0.1 as a variable is not one
+  take about 2 s, where it is stopped (2.9.1; through 2.9.0 some ran far longer).
+  A variable is the f64 you set: 0.1 as a variable is not one
   tenth.
 - **New: `eval_err_at(e)`**, the byte of the text that an error is about (−1 for
   none), and **`eval_err_name(e)`**, the function or variable (0 for none). The name
@@ -180,8 +220,8 @@ minor bumps are source-compatible; a major bump documents breaking changes in
 - **`mean` results can change** only where a partial sum overflows, that is,
   with arguments near ±DBL_MAX. That path is now correctly rounded too, and
   independent of argument order.
-- **`stddev` results can change** by an ulp or two. It is now within 1 ulp,
-  and ~0.5 µs slower for 8 arguments.
+- **`stddev` results can change** by an ulp or two. It is now within
+  1.5 ulp (1.1 at worst in 100,000 cases), and ~0.5 µs slower for 8 arguments.
 - **A malformed call past 32 arguments is `ABACO_ERR_PARSE`**, as below the
   cap. A call past the cap that parses is still `ABACO_ERR_ARITY`.
 
@@ -357,7 +397,7 @@ behind), and `dist/abaco.deps` is the same 15 leaves.
 - **What is verified, fail closed:** the chain to a trusted root, and the host
   against the certificate's subjectAltName: a DNS name against its DNS names,
   an IPv4 literal against its IP addresses **only** — never a DNS name that
-  spells the address, wildcard or not (RFC 9525 §6.3; Cyrius 6.6.12's
+  spells the address, wildcard or not (RFC 9525 §6.4; Cyrius 6.6.12's
   lib/tls.cyr accepts those, so abaco checks the leaf itself). The libssl
   backend is **refused** — at build time under `-D CYRIUS_TLS_LIBSSL`, at
   runtime unless `tls_get_backend()` is `TLS_BACKEND_NATIVE` — because in

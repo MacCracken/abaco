@@ -1,5 +1,4 @@
 # abaco — runnable demo of Evaluator + UnitRegistry.
-# Mirrors rust-old/examples/basic.rs.
 # Build + run: cyrius run programs/basic.cyr
 
 include "lib/syscalls.cyr"

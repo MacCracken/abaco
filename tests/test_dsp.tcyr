@@ -1824,6 +1824,349 @@ fn test_spectrum_helpers() {
     return 0;
 }
 
+# Every window, symmetric and periodic: [1] at size 1, 0 outside [0, size).
+fn _win_any(kind, n, size) {
+    switch (kind) {
+        case 0: return window_hann(n, size);
+        case 1: return window_hann_periodic(n, size);
+        case 2: return window_hamming(n, size);
+        case 3: return window_hamming_periodic(n, size);
+        case 4: return window_blackman(n, size);
+        case 5: return window_blackman_periodic(n, size);
+        case 6: return window_kaiser(n, size, f64_from(8));
+        case 7: return window_kaiser_periodic(n, size, f64_from(8));
+        case 8: return window_nuttall(n, size);
+        case 9: return window_nuttall_periodic(n, size);
+        case 10: return window_blackman_harris(n, size);
+        case 11: return window_blackman_harris_periodic(n, size);
+        case 12: return window_flattop(n, size);
+        case 13: return window_flattop_periodic(n, size);
+        case 14: return window_bartlett(n, size);
+        case 15: return window_bartlett_periodic(n, size);
+        case 16: return window_tukey(n, size, DSP_HALF);
+        case 17: return window_tukey_periodic(n, size, DSP_HALF);
+        case 18: return window_gaussian(n, size, DSP_TWO);
+        default: return window_gaussian_periodic(n, size, DSP_TWO);
+    }
+}
+
+fn _is_nan(x) {
+    if (f64_eq(x, x) == 0) { return 1; }
+    return 0;
+}
+
+fn test_window_every_edge() {
+    var one = 0;
+    var out = 0;
+    var kind = 0;
+    while (kind < 20) {
+        if (_win_any(kind, 0, 1) != DSP_ONE) { one = one + 1; }
+        if (_win_any(kind, 0 - 1, 8) != 0) { out = out + 1; }
+        if (_win_any(kind, 8, 8) != 0) { out = out + 1; }
+        if (_win_any(kind, 0, 0) != 0) { out = out + 1; }
+        kind = kind + 1;
+    }
+    assert_eq(one, 0, "all 20 windows: one sample is [1]");
+    assert_eq(out, 0, "all 20 windows: 0 at n = -1, n = size and size 0");
+    var nan = 0x7FF8_0000_0000_0000;
+    assert_eq(_is_nan(window_tukey_periodic(3, 8, nan)), 1, "tukey_p NaN alpha is NaN");
+    assert_eq(window_gaussian(0, 1, nan), DSP_ONE, "gaussian(0,1) = 1, whatever sigma");
+    assert_eq(window_tukey_periodic(0, 8, 0), DSP_ONE, "tukey_p alpha 0 is rectangular");
+    # The published decimals, correctly rounded (python3 float()).
+    assert_eq(WIN_NUTTALL_A0, 0x3FD7_44ED_047A_B904, "nuttall a0 = 0.3635819");
+    assert_eq(WIN_NUTTALL_A1, 0x3FDF_4EAF_251C_193B, "nuttall a1 = 0.4891775");
+    assert_eq(WIN_NUTTALL_A2, 0x3FC1_7C17_A893_31A1, "nuttall a2 = 0.1365995");
+    assert_eq(WIN_NUTTALL_A3, 0x3F85_CB00_43F2_9E18, "nuttall a3 = 0.0106411");
+    assert_eq(WIN_BH4_A0, 0x3FD6_F5C2_8F5C_28F6, "blackman_harris a0 = 0.35875");
+    assert_eq(WIN_BH4_A1, 0x3FDF_4024_B33D_AF8E, "blackman_harris a1 = 0.48829");
+    assert_eq(WIN_BH4_A2, 0x3FC2_1576_89CA_18BD, "blackman_harris a2 = 0.14128");
+    assert_eq(WIN_BH4_A3, 0x3F87_EBAF_1023_63B2, "blackman_harris a3 = 0.01168");
+    assert_eq(WIN_FLATTOP_A0, 0x3FCB_9817_4DFA_5ED6, "flattop a0 = 0.21557895");
+    assert_eq(WIN_FLATTOP_A1, 0x3FDA_AA17_80A5_2BF4, "flattop a1 = 0.41663158");
+    assert_eq(WIN_FLATTOP_A2, 0x3FD1_BEAD_F8FF_B93C, "flattop a2 = 0.277263158");
+    assert_eq(WIN_FLATTOP_A3, 0x3FB5_656E_0BFF_C627, "flattop a3 = 0.083578947");
+    assert_eq(WIN_FLATTOP_A4, 0x3F7C_74D7_E5A7_05B5, "flattop a4 = 0.006947368");
+    # 1 / I0(700) from mpmath: the series needs 464 terms there.
+    near_rel(window_kaiser(0, 5, f64_from(700)), 0x0131_EEEB_346A_3261, "kaiser(0, 5, 700) = 1 / I0(700)");
+    return 0;
+}
+
+# 2.9.1: the metrics where n sum(w^2) overflows and neither sum does, and for a
+# window of negative sum. n < 1 is NaN for a negative n too.
+fn test_window_metrics_sign_and_range() {
+    var h = _fill_win(1, 8);
+    var g = alloc(8 * 8);
+    var i = 0;
+    while (i < 8) { store64(g + i * 8, f64_mul(load64(h + i * 8), 0x5FCF_8108_3120_DACD)); i = i + 1; }
+    near_rel(window_enbw(g, 8), 0x3FF8_0000_0000_0000, "ENBW of hann_p(8) * 3.3e153 = 1.5 (was +Inf)");
+    # Here (sum w)^2 alone overflows.
+    assert_eq(window_enbw(_fill_const(4, 0x5FDC_A3D8_E6D8_0CBB), 4), DSP_ONE, "ENBW of 4 x 6e153 = 1");
+    # [1e-105, -1e-105, 1e-170]: (sum w)^2 alone flushes to 0 (Fraction: 6e130).
+    store64(g, 0x2A225915CD68C9F9);
+    store64(g + 8, 0xAA225915CD68C9F9);
+    store64(g + 16, 0x1CA3529BA7D19EAF);
+    near_rel(window_enbw(g, 3), 0x5B15A3C984046236, "ENBW where only the squared sum underflows");
+    i = 0;
+    while (i < 8) { store64(g + i * 8, f64_neg(load64(h + i * 8))); i = i + 1; }
+    assert_eq(window_scalloping_loss(g, 8), window_scalloping_loss(h, 8), "scalloping loss of -w = of w (was +Inf)");
+    assert_eq(window_enbw(g, 8), window_enbw(h, 8), "ENBW of -w = of w");
+    assert_eq(window_coherent_gain(g, 8), f64_neg(window_coherent_gain(h, 8)), "gain of -w = -gain of w");
+    assert_eq(_is_nan(window_coherent_gain(g, 0 - 1)), 1, "gain of n = -1 is NaN");
+    assert_eq(_is_nan(window_enbw(g, 0 - 1)), 1, "ENBW of n = -1 is NaN");
+    assert_eq(_is_nan(window_scalloping_loss(g, 0 - 1)), 1, "scalloping of n = -1 is NaN");
+    return 0;
+}
+
+fn test_scalar_edges() {
+    # An RMS never passes max(|a|, |b|); hypot does, and overflowed (2.9.0: +Inf).
+    near_rel(f64_rms2(0x7FEA_B36D_48E1_ACF0, 0x7FEA_B36D_48E1_ACF0), 0x7FEA_B36D_48E1_ACF0,
+      "rms2(1.5e308, 1.5e308) = 1.5e308 (was +Inf)");
+    near_rel(f64_rms2(0x7FEF_FFFF_FFFF_FFFF, 0xFFEF_FFFF_FFFF_FFFF), 0x7FEF_FFFF_FFFF_FFFF,
+      "rms2(DBL_MAX, -DBL_MAX) = DBL_MAX (was +Inf)");
+    assert_eq(f64_rms2(DSP_ONE, 0xFFF0_0000_0000_0000), 0x7FF0_0000_0000_0000, "rms2(1, -Inf) is +Inf");
+    assert_eq(poly_blep(0x3FEF_851E_B851_EB85, 0x3F84_7AE1_47AE_147B), 0, "poly_blep(0.985, 0.01) = 0");
+    assert_eq(_is_nan(time_constant(f64_from(10), 0x7FF0_0000_0000_0000)), 1, "time_constant(10, +Inf) is NaN");
+    var x = f64_div(f64_from(9), DSP_TWO);
+    assert_eq(sinc_kernel(x, f64_from(4)), 0, "sinc_kernel(4.5, 4) is outside the support");
+    assert_eq(sinc_kernel(f64_neg(x), f64_from(4)), 0, "sinc_kernel(-4.5, 4) too");
+    assert(streq(pitch_class_name(1), "C#") == 1, "name C#");
+    assert(streq(pitch_class_name(2), "D") == 1, "name D");
+    assert(streq(pitch_class_name(3), "D#") == 1, "name D#");
+    assert(streq(pitch_class_name(4), "E") == 1, "name E");
+    assert(streq(pitch_class_name(5), "F") == 1, "name F");
+    assert(streq(pitch_class_name(6), "F#") == 1, "name F#");
+    assert(streq(pitch_class_name(7), "G") == 1, "name G");
+    assert(streq(pitch_class_name(8), "G#") == 1, "name G#");
+    assert(streq(pitch_class_name(10), "A#") == 1, "name A#");
+    assert(streq(pitch_class_name(12), "?") == 1, "name past B is ?");
+    assert(streq(pitch_class_name(0 - 1), "?") == 1, "name of -1 is ?");
+    return 0;
+}
+
+# RBJ designs above 3 fs / 8 (mpmath, 300 bits), a corner past fs, and the
+# phase wrapped into (-pi, pi]: arg N - arg D is 3.738 and -3.742 for the two
+# pinned sections, and +/-2 pi - (+/-2.763) for the all-pass.
+fn test_biquad_wraps_and_high_corners() {
+    var fs = f64_from(48000);
+    var c = _bq(DSP_BQ_LOWPASS, f64_from(20000), 0x3FE6_A09E_667F_3BCD, f64_from(0), "lowpass 20 kHz");
+    near_rel(load64(c), 0x3FE6_0ECB_CF79_35D1, "lowpass 20 kHz b0");
+    near_rel(load64(c + 8), 0x3FF6_0ECB_CF79_35D1, "lowpass 20 kHz b1");
+    near_rel(load64(c + 16), 0x3FE6_0ECB_CF79_35D1, "lowpass 20 kHz b2");
+    near_rel(load64(c + 24), 0x3FF4_795F_D984_44A8, "lowpass 20 kHz a1");
+    near_rel(load64(c + 32), 0x3FDE_90DF_15B8_9BE4, "lowpass 20 kHz a2");
+    c = _bq(DSP_BQ_HIGHPASS, f64_from(20000), 0x3FE6_A09E_667F_3BCD, f64_from(0), "highpass 20 kHz");
+    near_rel(load64(c), 0x3FA9_56BF_5F4F_1285, "highpass 20 kHz b0");
+    near_rel(load64(c + 8), 0xBFB9_56BF_5F4F_1285, "highpass 20 kHz b1");
+    _bq_err(DSP_BQ_LOWPASS, f64_from(60000), fs, DSP_ONE, f64_from(0), "f0 > fs");
+    c = _bq(DSP_BQ_ALLPASS, f64_from(1000), DSP_ONE, f64_from(0), "allpass 1 kHz");
+    near_rel(_bq_ph(c, f64_from(1100), fs), 0x4006_1AED_FE1A_8119, "allpass phase at 1100 Hz = 2.763");
+    near_rel(_bq_ph(c, f64_from(0 - 1100), fs), 0xC006_1AED_FE1A_8119, "allpass phase at -1100 Hz = -2.763");
+    c = _bq_set(c, 0xBFF2_0000_0000_0000, 0, 0xBFC0_0000_0000_0000, 0x3FEC_0000_0000_0000, 0x3FE8_8000_0000_0000);
+    near_rel(_bq_mag(c, f64_from(6000), fs), 0x3FE1_0181_097F_4843, "upper wrap: |H|");
+    near_rel(_bq_ph(c, f64_from(6000), fs), 0xC004_5BA0_362A_D3E2, "upper wrap: 3.738 - 2 pi");
+    c = _bq_set(c, 0xBFFC_0000_0000_0000, 0x3FE4_0000_0000_0000, 0x3FF6_0000_0000_0000,
+      0xBFE4_0000_0000_0000, 0x3FD9_0000_0000_0000);
+    near_rel(_bq_mag(c, f64_from(12000), fs), 0x400D_350A_5E7A_8E47, "lower wrap: |H|");
+    near_rel(_bq_ph(c, f64_from(12000), fs), 0x4004_53D4_6AE9_2E75, "lower wrap: -3.742 + 2 pi");
+    return 0;
+}
+
+# An array of n sentinels with 4 more on each side; _guarded counts the outer
+# ones still in place, 8 when nothing was written past the ends.
+var FFT_SENT = 0x7FF4_0000_DEAD_0001;
+fn _sent(n) {
+    var a = alloc((n + 8) * 8);
+    var i = 0;
+    while (i < n + 8) { store64(a + i * 8, FFT_SENT); i = i + 1; }
+    return a + 32;
+}
+fn _guarded(a, n) {
+    var k = 0;
+    var i = 0;
+    while (i < 4) {
+        if (load64(a - 8 - i * 8) == FFT_SENT) { k = k + 1; }
+        if (load64(a + (n + i) * 8) == FFT_SENT) { k = k + 1; }
+        i = i + 1;
+    }
+    return k;
+}
+
+# The smallest sizes, on buffers full of sentinels: what each transform writes,
+# and that it writes nothing past n, or past n / 2 + 1 bins.
+fn test_fft_small() {
+    var t = _sent(4);
+    fft_twiddles(t, 4);
+    assert(load64(t) == DSP_ONE && load64(t + 8) == 0, "table of 4: cos = 1, +0");
+    assert(load64(t + 16) == 0 && load64(t + 24) == DSP_ONE, "table of 4: sin = +0, 1");
+    var t2 = _sent(2);
+    fft_twiddles(t2, 2);
+    assert(load64(t2) == DSP_ONE && load64(t2 + 8) == 0, "table of 2: cos = 1, sin = +0");
+    var t1 = _sent(1);
+    fft_twiddles(t1, 1);
+    assert_eq(load64(t1), FFT_SENT, "table of 1 writes nothing");
+    assert_eq(_guarded(t, 4) + _guarded(t2, 2) + _guarded(t1, 1), 24, "small tables stay inside");
+    var fr = _sent(4);
+    var fi = _sent(4);
+    var i = 0;
+    while (i < 4) { store64(fr + i * 8, f64_from(i + 1)); store64(fi + i * 8, 0); i = i + 1; }
+    fft(fr, fi, 4, t, 4);
+    # 1, 2, 3, 4 by hand: 10, -2 + 2i, -2, -2 - 2i.
+    assert(load64(fr) == f64_from(10) && load64(fr + 8) == f64_from(0 - 2), "fft(4) on a table of 4: X0, Re X1");
+    assert(load64(fi + 8) == f64_from(2) && load64(fi + 24) == f64_from(0 - 2), "fft(4) on a table of 4: Im X1, X3");
+    var x = _sent(1);
+    var re = _sent(1);
+    var im = _sent(1);
+    store64(x, f64_from(5));
+    rfft(x, re, im, 1, t, 4);
+    assert(load64(re) == f64_from(5) && load64(im) == 0, "rfft n = 1 writes re and im");
+    store64(re, f64_from(7));
+    store64(im, f64_from(9));
+    irfft(re, im, x, 1, t, 4);
+    assert_eq(load64(x), f64_from(7), "irfft n = 1 writes x");
+    store64(x, f64_from(5));
+    var w = _sent(1);
+    store64(w, f64_from(3));
+    store64(re, FFT_SENT);
+    store64(im, FFT_SENT);
+    stft_frame(x, 1, 0, w, 1, re, im, t, 4);
+    assert(load64(re) == f64_from(15) && load64(im) == 0, "stft_frame n = 1 is src * w, im 0");
+    stft_frame(x, 1, 1, w, 1, re, im, t, 4);
+    assert_eq(load64(re), 0, "stft_frame n = 1 past the end is 0");
+    return 0;
+}
+
+# Buffers full of sentinels at n = 2..256: rfft and stft_frame store im[0] and
+# im[n/2], irfft all of x, none of them past its end; irfft and rfft may work in
+# place (x is re or im, n slots), bit for bit.
+fn test_fft_writes_and_aliases() {
+    var tw = _tw(256);
+    var bad = 0;
+    var ends = 0;
+    var ali = 0;
+    var low = 0;
+    var n = 2;
+    while (n <= 256) {
+        var h = n / 2;
+        var x = _sent(n);
+        var re = _sent(h + 1);
+        var im = _sent(h + 1);
+        var y = _sent(n);
+        var i = 0;
+        while (i < n) { store64(x + i * 8, _fft_rand()); i = i + 1; }
+        rfft(x, re, im, n, tw, 256);
+        if (load64(im) != 0 || load64(im + h * 8) != 0) { ends = ends + 1; }
+        bad = bad + 24 - _guarded(x, n) - _guarded(re, h + 1) - _guarded(im, h + 1);
+        # The bins, twice, in n-slot buffers, before irfft overwrites them.
+        var r1 = _sent(n);
+        var i1 = _sent(n);
+        var r2 = _sent(n);
+        var i2 = _sent(n);
+        _copy(r1, re, h + 1);
+        _copy(i1, im, h + 1);
+        _copy(r2, re, h + 1);
+        _copy(i2, im, h + 1);
+        # rfft in place gives the same bins.
+        var p = _sent(n);
+        var q = _sent(n);
+        _copy(p, x, n);
+        rfft(p, p, q, n, tw, 256);
+        i = 0;
+        while (i <= h) {
+            if (load64(p + i * 8) != load64(re + i * 8) || load64(q + i * 8) != load64(im + i * 8)) { ali = ali + 1; }
+            i = i + 1;
+        }
+        _copy(p, x, n);
+        rfft(p, q, p, n, tw, 256);
+        i = 0;
+        while (i <= h) {
+            if (load64(q + i * 8) != load64(re + i * 8) || load64(p + i * 8) != load64(im + i * 8)) { ali = ali + 1; }
+            i = i + 1;
+        }
+        irfft(re, im, y, n, tw, 256);
+        irfft(r1, i1, r1, n, tw, 256);
+        irfft(r2, i2, i2, n, tw, 256);
+        # x that starts below re and runs into it: re is the upper half of x.
+        var u = _sent(n + 1);
+        var ui = _sent(h + 1);
+        rfft(x, u + h * 8, ui, n, tw, 256);
+        irfft(u + h * 8, ui, u, n, tw, 256);
+        bad = bad + 40 - _guarded(re, h + 1) - _guarded(im, h + 1) - _guarded(y, n);
+        bad = bad - _guarded(r1, n) - _guarded(i2, n);
+        i = 0;
+        while (i < n) {
+            if (load64(r1 + i * 8) != load64(y + i * 8)) { ali = ali + 1; }
+            if (load64(i2 + i * 8) != load64(y + i * 8)) { ali = ali + 1; }
+            if (load64(u + i * 8) != load64(y + i * 8)) { low = low + 1; }
+            i = i + 1;
+        }
+        n = n + n;
+    }
+    assert_eq(ends, 0, "rfft stores im[0] = im[n/2] = +0, n = 2..256");
+    assert_eq(bad, 0, "rfft and irfft write nothing past their arrays");
+    assert_eq(low, 0, "irfft with re the upper half of x == out of place");
+    assert_eq(ali, 0, "rfft and irfft in place (x is re, x is im) == out of place (irfft: was wrong)");
+    # A frame that ends one sample past len = 60 of a longer buffer, under a
+    # rectangular window: src[60] is read as 0.
+    var src = _sent(64);
+    var z = _sent(64);
+    var i = 0;
+    while (i < 64) { store64(src + i * 8, f64_from(1 + i)); store64(z + i * 8, f64_from(1 + i)); i = i + 1; }
+    i = 60;
+    while (i < 64) { store64(z + i * 8, 0); i = i + 1; }
+    var w = _sent(64);
+    i = 0;
+    while (i < 64) { store64(w + i * 8, DSP_ONE); i = i + 1; }
+    var a = _sent(33);
+    var b = _sent(33);
+    var c = _sent(33);
+    var d = _sent(33);
+    stft_frame(src, 60, 0, w, 64, a, b, tw, 256);
+    rfft(z, c, d, 64, tw, 256);
+    var diff = 0;
+    i = 0;
+    while (i <= 32) {
+        if (load64(a + i * 8) != load64(c + i * 8) || load64(b + i * 8) != load64(d + i * 8)) { diff = diff + 1; }
+        i = i + 1;
+    }
+    assert_eq(diff, 0, "stft_frame reads nothing at or past src[len]");
+    return 0;
+}
+
+# The SIMD stages are the scalar stages, bit for bit: every stage of half-length
+# 8..512 run both ways on the same data, forward and inverse. (aarch64 has a
+# fused f64v_fmadd, which would differ there and nowhere else.)
+fn test_fft_simd_is_scalar() {
+    var n = 1024;
+    var tw = _tw(n);
+    var r1 = alloc(n * 8);
+    var i1 = alloc(n * 8);
+    var r2 = alloc(n * 8);
+    var i2 = alloc(n * 8);
+    var bad = 0;
+    var inv = 0;
+    while (inv < 2) {
+        var h = 8;
+        while (h < n) {
+            var i = 0;
+            while (i < n) { store64(r1 + i * 8, _fft_rand()); store64(i1 + i * 8, _fft_rand()); i = i + 1; }
+            _copy(r2, r1, n);
+            _copy(i2, i1, n);
+            _fft_stage_simd(r1, i1, n, h, tw, n, inv);
+            _fft_stage(r2, i2, n, h, 0, h, tw, n, inv);
+            i = 0;
+            while (i < n) {
+                if (load64(r1 + i * 8) != load64(r2 + i * 8)) { bad = bad + 1; }
+                if (load64(i1 + i * 8) != load64(i2 + i * 8)) { bad = bad + 1; }
+                i = i + 1;
+            }
+            h = h + h;
+        }
+        inv = inv + 1;
+    }
+    assert_eq(bad, 0, "SIMD stages == scalar stages, bit for bit");
+    return 0;
+}
+
 fn main() {
     alloc_init();
     println("=== abaco dsp tests ===");
@@ -1879,6 +2222,13 @@ fn main() {
     test_fft_errors();
     test_stft_frame();
     test_spectrum_helpers();
+    test_window_every_edge();
+    test_window_metrics_sign_and_range();
+    test_scalar_edges();
+    test_biquad_wraps_and_high_corners();
+    test_fft_small();
+    test_fft_writes_and_aliases();
+    test_fft_simd_is_scalar();
     # Propagate failure to the process exit code. assert_summary() RETURNS
     # _assert_fail; discarding it and returning 0 made a red suite exit 0, and
     # CI gates on the exit code — so failures shipped green (fixed 2.4.4).

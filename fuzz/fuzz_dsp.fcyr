@@ -1,0 +1,370 @@
+# Fuzz: the DSP module on random sizes, offsets, scales and parameters.
+# Invariants:
+#   - Nothing is written outside an array: 4 sentinels on each side of every
+#     buffer (through 2.4.8 each batch_* wrote past dst for an odd n).
+#   - One random bin of fft, and one of rfft, is the DFT by its definition;
+#     ifft(fft(x)) and irfft(rfft(x)) are x, in place or not, on any table.
+#   - stft_frame is rfft of the windowed, zero-padded samples, bit for bit, for
+#     any start and length.
+#   - Every batch op is the scalar op, bit for bit, for n = -3..200, dst
+#     apart from its input or on it.
+#   - A Kaiser fill is symmetric and is the generator within 1 ulp; ENBW >= 1
+#     at any scale (Cauchy-Schwarz); no metric but the gain sees a sign.
+#   - Every accepted biquad is stable; an all-pass has |H| = 1; two blocks
+#     through the state are one block.
+#
+# No allocation per iteration, so any count runs in the same memory.
+
+include "lib/args.cyr"
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+
+var _fz_state = 291291;
+fn _fz_rand() {
+    _fz_state = _fz_state * 6364136223846793005 + 1442695040888963407;
+    return _fz_state;
+}
+fn _fz_u(m) {
+    return ((_fz_rand() >> 20) & 0xFFF_FFFF_FFFF) % m;
+}
+# [-1, 1)
+fn _fz_f() {
+    return f64_sub(f64_div(f64_from(_fz_u(1048576)), f64_from(524288)), DSP_ONE);
+}
+
+fn _fz_fail(msg) {
+    print("FAIL: ", 6);
+    println(msg);
+    sys_exit_group(1);
+    return 0;
+}
+
+# 12 buffers of up to 512 words, each between two runs of 4 sentinels.
+var FZ_SENT = 0xFFF4_0000_DEAD_0001;   # negative, so an abs shows too
+var FZ_BUFS = 12;
+var _fz_mem = 0;
+var _fz_len: i64[12];
+fn _fz_buf(k, n) {
+    var a = _fz_mem + k * 520 * 8 + 32;
+    var i = 0 - 4;
+    while (i < n + 4) { store64(a + i * 8, FZ_SENT); i = i + 1; }
+    _fz_len[k] = n;
+    return a;
+}
+fn _fz_guards(msg) {
+    var k = 0;
+    while (k < FZ_BUFS) {
+        var a = _fz_mem + k * 520 * 8 + 32;
+        var n = _fz_len[k];
+        var i = 0;
+        while (i < 4) {
+            if (load64(a - 8 - i * 8) != FZ_SENT || load64(a + (n + i) * 8) != FZ_SENT) { _fz_fail(msg); }
+            i = i + 1;
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn _fz_near(a, b, tol) {
+    return f64_lt(f64_abs(f64_sub(a, b)), tol);
+}
+
+# Bin k of the DFT of x + i y by its definition.
+fn _fz_bin(x, y, n, k): (f64, f64) {
+    var sr = f64_from(0);
+    var si = f64_from(0);
+    var j = 0;
+    while (j < n) {
+        var a = f64_div(f64_mul(DSP_TAU, f64_from((j * k) % n)), f64_from(n));
+        var c = f64_cos(a);
+        var s = f64_sin(a);
+        var xr = load64(x + j * 8);
+        var xi = load64(y + j * 8);
+        sr = f64_add(sr, f64_add(f64_mul(xr, c), f64_mul(xi, s)));
+        si = f64_add(si, f64_sub(f64_mul(xi, c), f64_mul(xr, s)));
+        j = j + 1;
+    }
+    return (sr, si);
+}
+
+var _fz_tw: i64[10];   # tables of 1, 2, .. 512
+
+fn _fz_fft() {
+    var p = _fz_u(8);
+    var q = p + _fz_u(10 - p);
+    var n = 1 << p;
+    var tn = 1 << q;
+    var tw = _fz_tw[q];
+    var h = n / 2 + 1;
+    if (n == 1) { h = 1; }
+    var x = _fz_buf(0, n);
+    var y = _fz_buf(1, n);
+    var re = _fz_buf(2, n);
+    var im = _fz_buf(3, n);
+    var hr = _fz_buf(4, n + 1);
+    var hi = _fz_buf(5, n + 1);
+    var z = _fz_buf(6, n);
+    var zero = _fz_buf(7, n);
+    var i = 0;
+    while (i < n) {
+        store64(x + i * 8, _fz_f());
+        store64(y + i * 8, _fz_f());
+        store64(re + i * 8, load64(x + i * 8));
+        store64(im + i * 8, load64(y + i * 8));
+        store64(zero + i * 8, 0);
+        i = i + 1;
+    }
+    var tol = f64_mul(f64_from(n), 0x3D06_849B_86A1_2B9B);   # 1e-14 n
+    var st, v = fft(re, im, n, tw, tn);
+    if (is_ok(st) == 0) { _fz_fail("fft refused a legal size"); }
+    var k = _fz_u(n);
+    var br, bi = _fz_bin(x, y, n, k);
+    if (_fz_near(br, load64(re + k * 8), tol) == 0) { _fz_fail("fft is not the DFT (re)"); }
+    if (_fz_near(bi, load64(im + k * 8), tol) == 0) { _fz_fail("fft is not the DFT (im)"); }
+    ifft(re, im, n, tw, tn);
+    rfft(x, hr, hi, n, tw, tn);
+    k = _fz_u(h);
+    var cr, ci = _fz_bin(x, zero, n, k);
+    if (_fz_near(cr, load64(hr + k * 8), tol) == 0) { _fz_fail("rfft is not the DFT (re)"); }
+    if (_fz_near(ci, load64(hi + k * 8), tol) == 0) { _fz_fail("rfft is not the DFT (im)"); }
+    if (load64(hi) != 0 || load64(hi + (n / 2) * 8) != 0) { _fz_fail("rfft: im[0] or im[n/2] is not 0"); }
+    var out = z;
+    if (_fz_u(3) == 0) { out = hr; } elif (_fz_u(2) == 0) { out = hi; }
+    irfft(hr, hi, out, n, tw, tn);
+    i = 0;
+    while (i < n) {
+        if (_fz_near(load64(x + i * 8), load64(re + i * 8), tol) == 0) { _fz_fail("ifft(fft(x)) is not x (re)"); }
+        if (_fz_near(load64(y + i * 8), load64(im + i * 8), tol) == 0) { _fz_fail("ifft(fft(x)) is not x (im)"); }
+        if (_fz_near(load64(x + i * 8), load64(out + i * 8), tol) == 0) { _fz_fail("irfft(rfft(x)) is not x"); }
+        i = i + 1;
+    }
+    _fz_guards("a transform wrote outside its arrays");
+    return 0;
+}
+
+fn _fz_stft() {
+    var n = 1 << _fz_u(8);
+    var tw = _fz_tw[9];
+    var len = _fz_u(301);
+    var start = _fz_u(701) - 300;
+    var h = n / 2 + 1;
+    if (n == 1) { h = 1; }
+    var src = _fz_buf(0, len + 4);
+    var w = _fz_buf(1, n);
+    var x = _fz_buf(2, n);
+    var r1 = _fz_buf(3, h);
+    var i1 = _fz_buf(4, h);
+    var r2 = _fz_buf(5, h);
+    var i2 = _fz_buf(6, h);
+    var i = 0;
+    while (i < len + 4) { store64(src + i * 8, _fz_f()); i = i + 1; }
+    i = 0;
+    while (i < n) {
+        store64(w + i * 8, _fz_f());
+        var s = f64_from(0);
+        if (start + i >= 0 && start + i < len) { s = load64(src + (start + i) * 8); }
+        store64(x + i * 8, f64_mul(s, load64(w + i * 8)));
+        i = i + 1;
+    }
+    stft_frame(src, len, start, w, n, r1, i1, tw, 512);
+    rfft(x, r2, i2, n, tw, 512);
+    i = 0;
+    while (i < h) {
+        if (load64(r1 + i * 8) != load64(r2 + i * 8)) { _fz_fail("stft_frame is not rfft(src * w) (re)"); }
+        if (load64(i1 + i * 8) != load64(i2 + i * 8)) { _fz_fail("stft_frame is not rfft(src * w) (im)"); }
+        i = i + 1;
+    }
+    _fz_guards("stft_frame wrote outside its arrays");
+    return 0;
+}
+
+fn _fz_scalar(op, a, b, c, s) {
+    switch (op) {
+        case 0: return f64_add(a, b);
+        case 1: return f64_sub(a, b);
+        case 2: return f64_mul(a, b);
+        case 3: return f64_div(a, b);
+        case 4: return f64_mul(a, s);
+        case 5: return f64_sqrt(a);
+        case 6: return f64_abs(a);
+        case 7: return f64_add(f64_mul(a, b), c);
+        default: return f64_add(c, f64_mul(a, b));
+    }
+}
+
+fn _fz_batch() {
+    var n = _fz_u(201);
+    if (_fz_u(4) == 0) { n = _fz_u(8) - 3; }
+    var m = n;
+    if (n < 0) { m = 0; }
+    var op = _fz_u(9);
+    var s = _fz_f();
+    var a = _fz_buf(0, m);
+    var b = _fz_buf(1, m);
+    var c = _fz_buf(2, m);
+    var d = _fz_buf(3, m);
+    var want = _fz_buf(4, m);
+    var i = 0;
+    while (i < m) {
+        store64(a + i * 8, _fz_f());
+        if (op == 5) { store64(a + i * 8, f64_abs(load64(a + i * 8))); }
+        store64(b + i * 8, f64_add(_fz_f(), f64_from(3)));
+        store64(c + i * 8, _fz_f());
+        store64(want + i * 8, _fz_scalar(op, load64(a + i * 8), load64(b + i * 8), load64(c + i * 8), s));
+        i = i + 1;
+    }
+    # mac accumulates into c; the others write apart from a, or on it.
+    if (_fz_u(2) == 0) { d = a; }
+    if (op == 8) { d = c; }
+    switch (op) {
+        case 0: { batch_add(d, a, b, n); }
+        case 1: { batch_sub(d, a, b, n); }
+        case 2: { batch_mul(d, a, b, n); }
+        case 3: { batch_div(d, a, b, n); }
+        case 4: { batch_scale(d, a, s, n); }
+        case 5: { batch_sqrt(d, a, n); }
+        case 6: { batch_abs(d, a, n); }
+        case 7: { batch_fmadd(d, a, b, c, n); }
+        default: { batch_mac(d, a, b, n); }
+    }
+    i = 0;
+    while (i < m) {
+        if (load64(d + i * 8) != load64(want + i * 8)) { _fz_fail("a batch op is not the scalar op"); }
+        i = i + 1;
+    }
+    _fz_guards("a batch op wrote outside its arrays");
+    return 0;
+}
+
+fn _fz_window() {
+    var n = 1 + _fz_u(80);
+    var beta = f64_div(f64_from(_fz_u(300)), f64_from(10));
+    var w = _fz_buf(0, n);
+    var g = _fz_buf(1, n);
+    var per = _fz_u(2);
+    if (per == 1) { window_kaiser_periodic_fill(w, n, beta); } else { window_kaiser_fill(w, n, beta); }
+    var i = 0;
+    while (i < n) {
+        var e = window_kaiser(i, n, beta);
+        var m = n - 1 - i;
+        if (per == 1) {
+            e = window_kaiser_periodic(i, n, beta);
+            m = n - i;
+        }
+        var d = load64(w + i * 8) - e;
+        if (d < 0 - 1 || d > 1) { _fz_fail("a Kaiser fill is not its generator within 1 ulp"); }
+        if (m < n && load64(w + i * 8) != load64(w + m * 8)) { _fz_fail("a Kaiser fill is not symmetric"); }
+        i = i + 1;
+    }
+    # The same shape at an amplitude of [1, 2) 2^k, where a sum may overflow.
+    var k = _fz_u(1801) - 900;
+    if (_fz_u(2) == 0) { k = 500 + _fz_u(20); }
+    var amp = f64_add(DSP_ONE, f64_div(f64_from(_fz_u(1048576)), f64_from(1048576)));
+    amp = f64_mul(amp, (k + 1023) << 52);
+    i = 0;
+    while (i < n) { store64(g + i * 8, f64_neg(f64_mul(load64(w + i * 8), amp))); i = i + 1; }
+    var e0 = window_enbw(w, n);
+    var e1 = window_enbw(g, n);
+    if (f64_lt(e0, 0x3FEF_FFFF_FFFF_FFF0) == 1) { _fz_fail("ENBW below 1"); }
+    if (_fz_near(e0, e1, 0x3D71_9799_812D_EA11) == 0) { _fz_fail("ENBW depends on scale or sign"); }
+    var l0 = window_scalloping_loss(w, n);
+    var l1 = window_scalloping_loss(g, n);
+    if (_fz_near(l0, l1, 0x3E11_2E0B_E826_D695) == 0) { _fz_fail("scalloping loss depends on scale or sign"); }
+    _fz_guards("a window fill wrote outside its array");
+    return 0;
+}
+
+fn _fz_biquad() {
+    var c = _fz_buf(0, 5);
+    var fs = f64_from(8000 + _fz_u(184001));
+    var f0 = f64_mul(fs, f64_div(f64_from(1 + _fz_u(498)), f64_from(1000)));
+    var q = f64_div(f64_from(100 + _fz_u(20000)), f64_from(1000));
+    var kind = _fz_u(9);
+    var st, v = biquad_design(c, kind, f0, fs, q, f64_from(_fz_u(49) - 24));
+    if (is_ok(st) == 0) { _fz_fail("biquad_design refused an ordinary design"); }
+    var a1 = load64(c + 24);
+    var a2 = load64(c + 32);
+    if (f64_lt(f64_abs(a2), DSP_ONE) == 0) { _fz_fail("unstable biquad: |a2| >= 1"); }
+    if (f64_lt(f64_abs(a1), f64_add(DSP_ONE, a2)) == 0) { _fz_fail("unstable biquad: |a1| >= 1 + a2"); }
+    var mag, ph = biquad_response(c, f64_mul(fs, f64_div(f64_from(_fz_u(1001) - 500), f64_from(1000))), fs);
+    if (f64_gt(ph, DSP_PI) == 1 || f64_gt(ph, f64_neg(DSP_PI)) == 0) { _fz_fail("a phase outside (-pi, pi]"); }
+    if (kind == DSP_BQ_ALLPASS && _fz_near(mag, DSP_ONE, 0x3E11_2E0B_E826_D695) == 0) { _fz_fail("all-pass |H| != 1"); }
+    var n = _fz_u(65);
+    var cut = _fz_u(n + 1);
+    var s1 = _fz_buf(1, 2);
+    var s2 = _fz_buf(2, 2);
+    var x = _fz_buf(3, n);
+    var y1 = _fz_buf(4, n);
+    var y2 = _fz_buf(5, n);
+    store64(s1, 0);
+    store64(s1 + 8, 0);
+    store64(s2, 0);
+    store64(s2 + 8, 0);
+    var i = 0;
+    while (i < n) { store64(x + i * 8, _fz_f()); i = i + 1; }
+    biquad_process(c, s1, x, y1, n);
+    biquad_process(c, s2, x, y2, cut);
+    biquad_process(c, s2, x + cut * 8, y2 + cut * 8, n - cut);
+    i = 0;
+    while (i < n) {
+        if (load64(y1 + i * 8) != load64(y2 + i * 8)) { _fz_fail("two blocks are not one block"); }
+        i = i + 1;
+    }
+    if (load64(s1) != load64(s2) || load64(s1 + 8) != load64(s2 + 8)) { _fz_fail("the state differs by block size"); }
+    _fz_guards("a biquad function wrote outside its arrays");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    args_init();
+
+    var iters = 5000;
+    if (argc() > 1) {
+        var arg = argv(1);
+        iters = 0;
+        var ai = 0;
+        while (load8(arg + ai) != 0) {
+            var dig = load8(arg + ai);
+            # A typo must not run 0 iterations and report a pass.
+            if (dig < 48 || dig > 57 || ai >= 9) {
+                println("usage: <harness> [iterations, 1-999999999]");
+                sys_exit_group(2);
+            }
+            iters = iters * 10 + dig - 48;
+            ai = ai + 1;
+        }
+        if (iters <= 0) {
+            println("usage: <harness> [iterations, 1-999999999]");
+            sys_exit_group(2);
+        }
+    }
+
+    _fz_mem = alloc(FZ_BUFS * 520 * 8);
+    var k = 0;
+    while (k < FZ_BUFS) { _fz_buf(k, 0); k = k + 1; }
+    k = 0;
+    while (k < 10) {
+        _fz_tw[k] = alloc((1 << k) * 8);
+        fft_twiddles(_fz_tw[k], 1 << k);
+        k = k + 1;
+    }
+    var iter = 0;
+    while (iter < iters) {
+        _fz_fft();
+        _fz_stft();
+        _fz_batch();
+        _fz_window();
+        _fz_biquad();
+        iter = iter + 1;
+    }
+    print_num(iter);
+    println(" dsp fuzz iterations passed");
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);
