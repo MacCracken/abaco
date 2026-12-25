@@ -12,7 +12,7 @@ In your project's `cyrius.cyml`:
 ```toml
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.9.1"                 # pin to a released tag, never a branch
+tag = "2.10.0"                 # pin to a released tag, never a branch
 modules = ["dist/abaco.cyr"]  # the bundle is the only file you name
 ```
 
@@ -91,7 +91,7 @@ fn main() {
 |--------|-------------|--------|
 | Expressions | `Evaluator_new`, `Evaluator_set_variable`, `Evaluator_eval`, `Evaluator_eval_exact`, `Evaluator_eval_partial`; after one, `eval_err`, `eval_err_at`, `eval_err_name` | `eval` |
 | Units | `UnitRegistry_new`, `UnitRegistry_convert`, `UnitRegistry_find`, `UnitRegistry_list`; after a conversion, `reg_err`: `UERR_NONE`, `UERR_UNKNOWN` (no such unit), `UERR_INCOMPAT` (two categories), `UERR_CONVERT` (outside the unit's domain) or `UERR_NOMEM` | `units` |
-| Number theory | `is_prime`, `next_prime`, `prev_prime`, `factor`, `totient`, `mod_pow`, `mod_inverse`, `crt`, `jacobi`, `isqrt`, `iroot`, `is_perfect_power`, `mobius`, `num_divisors`, `sum_divisors`, `carmichael`, `primitive_root`, `abaco_binomial` | `ntheory` |
+| Number theory | `is_prime`, `next_prime`, `prev_prime`, `factor`, `totient`, `mod_pow`, `mod_inverse`, `crt`, `jacobi`, `isqrt`, `iroot`, `is_perfect_power`, `mobius`, `num_divisors`, `sum_divisors`, `carmichael`, `primitive_root`, `abaco_binomial`, `abaco_perm` | `ntheory` |
 | DSP | windows (`window_hann` … symmetric, for FIR design; `window_hann_periodic` … DFT-even, for FFT / STFT), window metrics (`window_enbw` …), biquads (`biquad_design`, `biquad_response`, `biquad_process`), the FFT (`fft_twiddles`, `fft`, `ifft`, `rfft`, `irfft`, `stft_frame`, `magnitude_spectrum`, `power_spectrum`, `bin_frequency`), `amplitude_to_db`, MIDI↔freq, interpolation, chromagram, batch ops — every value argument an **f64 bit pattern** (`time_constant(f64_from(10), f64_from(48000))`, not `48000`), a sample count included (`samples_to_ms(f64_from(441), f64_from(44100))`; `ms_to_samples` returns an f64 too); the plain integers are window indices and sizes (`window_hann(n, size)`), batch lengths `n`, buffer and out pointers, pitch-class numbers and the octave `freq_to_octave` returns | `dsp` |
 | Values | `Value_*`, `Unit`, `ConversionResult` | `core` |
 | NL / history / currency | `nl_parse`, `CalcHistory_*`, `CurrencyCache_*` (`CurrencyCache_set_ca_file` to pin a CA); over `https://` also `abaco_tls_init` — opt-in, `-D ABACO_TLS` plus `tls` in your stdlib | `ai` |
@@ -101,6 +101,38 @@ fn main() {
 Bump the `tag` and run `cyrius deps`. abaco follows SemVer (post-1.0): patch and
 minor bumps are source-compatible; a major bump documents breaking changes in
 [`CHANGELOG.md`](../../CHANGELOG.md) with a migration section.
+
+### 2.10.0 — more functions in expressions
+
+Source-compatible: nothing was removed, and an expression that had a value has the same
+one, but for the last digit of `stddev` (and an exact one that overflowed to −Inf, which
+is +Inf).
+
+- **Twelve new names in expressions:** `gamma`, `lgamma`, `erf`, `erfc`, `cbrt`,
+  `hypot(x, y)`, `mod(a, b)`, `clamp(x, lo, hi)`, `lerp(a, b, t)`, `perm(n, k)`, `svar`
+  and `sstdev`. A name before a `(` is always a function, so a variable you call `mod`
+  or `gamma` works as before everywhere else.
+- **More arguments:** `log(x, b)` is the logarithm to the base b, and `min`, `max`,
+  `gcd` and `lcm` take 2 to 32 numbers. All of these were `ABACO_ERR_ARITY`.
+- **`x!` and `factorial(x)` of a number that is no integer are Γ(x + 1)**: `3.5!` is
+  11.63…, where it was `ABACO_ERR_MATH`. If you relied on that error to reject
+  fractions, test for an integer yourself. A negative integer, and a result past the
+  largest f64, are still `ABACO_ERR_MATH`. In `Evaluator_eval_exact` a negative number
+  too large to be told from an integer is now `ABACO_ERR_UNDECIDED`: one of more than
+  6,800 bits without its factors of two, as in `(0-1e3000)!`, or an irrational one past
+  about 2^3480, as in `(0-exp(3000))!`.
+- **`stddev` is the f64 nearest to the exact value**, as the other functions have been
+  since 2.9.0. About one result in six moves by one unit in the last place.
+- **No value is not an error**, as before: `gamma(-1)` is NaN, `gamma(0)` and
+  `lgamma(-1)` are +Inf, `log(8, 1)` is NaN, all with `ABACO_ERR_NONE`. `mod(x, 0)` is
+  `ABACO_ERR_DIV_ZERO` like `x % 0`, and `clamp` with lo > hi is `ABACO_ERR_MATH`.
+- **Time:** `gamma`, `lgamma`, `erf`, `erfc` and `log(x, b)` take 20–80 µs a call,
+  `erfc` of 6 to 10 up to 0.3 ms. The other new ones take 1 to 4 µs for a few
+  arguments, with their parsing, and `svar` of 32 numbers 10.
+- **`Evaluator_eval` would give `ABACO_ERR_UNDECIDED`** (9) for a Γ or erf still open at
+  about 6,000 bits. No argument is known that does that.
+- **New library function `abaco_perm(n, k)`**: `Ok(n!/(n − k)!)` when it fits an i64,
+  like `abaco_binomial`.
 
 ### 2.9.1 — the P(-1) audit's fixes
 

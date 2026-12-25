@@ -15,6 +15,12 @@
 #     operands equal an i64 oracle (Euclid, Pascal's triangle); mean / median /
 #     stddev with a NaN argument are NaN (2.4.9 — through 2.4.8 no fuzz
 #     execution reached any function but four).
+#   - The functions of 2.10.0 give the same bits from Evaluator_eval and from
+#     Evaluator_eval_exact on any f64 arguments, and keep the identities that tie
+#     them to each other and to sqrt, ln, floor and sin: Gamma's recurrence,
+#     reflection and duplication, erf x + erfc x = 1 and the like.
+#   - f(x + w) is f(x) for w = sqrt(z)^2 - z, which is 0 but held as a ball: the
+#     error bounds these functions carry through are wide enough.
 #   - Whitespace idempotence: " 2 + 3 " == "2+3".
 #   - Commutativity: a + b == b + a, a * b == b * a (on valid expressions).
 #   - eval_err_at is -1 for no error and inside the text for every other; after a
@@ -241,40 +247,52 @@ fn _fz_pathological(which, e) {
     return 0;
 }
 
-# Function table for the call shape: name and arity (-1 = variadic).
-var _FZ_FN_N = 27;
-fn _fz_fn(i, out_arity) {
-    store64(out_arity, 1);
-    if (i == 0)  { store64(out_arity, 2); return "gcd"; }
-    if (i == 1)  { store64(out_arity, 2); return "lcm"; }
-    if (i == 2)  { store64(out_arity, 2); return "binomial"; }
-    if (i == 3)  { store64(out_arity, 2); return "choose"; }
-    if (i == 4)  { return "nextprime"; }
-    if (i == 5)  { return "prevprime"; }
-    if (i == 6)  { return "isprime"; }
-    if (i == 7)  { return "factorial"; }
-    if (i == 8)  { return "fib"; }
-    if (i == 9)  { return "totient"; }
-    if (i == 10) { store64(out_arity, 0 - 1); return "mean"; }
-    if (i == 11) { store64(out_arity, 0 - 1); return "median"; }
-    if (i == 12) { store64(out_arity, 0 - 1); return "stddev"; }
-    if (i == 13) { store64(out_arity, 2); return "min"; }
-    if (i == 14) { store64(out_arity, 2); return "max"; }
-    if (i == 15) { store64(out_arity, 2); return "atan2"; }
-    if (i == 16) { return "sqrt"; }
-    if (i == 17) { return "abs"; }
-    if (i == 18) { store64(out_arity, 2); return "pow"; }
+# Function table for the call shape: name, and the fewest and most arguments.
+enum FzTable { _FZ_FN_N = 40; _FZ_FN_NEW = 27; }
+fn _fz_fn(i) {
+    if (i == 0)  { return ("gcd", 2, 32); }
+    if (i == 1)  { return ("lcm", 2, 32); }
+    if (i == 2)  { return ("binomial", 2, 2); }
+    if (i == 3)  { return ("choose", 2, 2); }
+    if (i == 4)  { return ("nextprime", 1, 1); }
+    if (i == 5)  { return ("prevprime", 1, 1); }
+    if (i == 6)  { return ("isprime", 1, 1); }
+    if (i == 7)  { return ("factorial", 1, 1); }
+    if (i == 8)  { return ("fib", 1, 1); }
+    if (i == 9)  { return ("totient", 1, 1); }
+    if (i == 10) { return ("mean", 1, 32); }
+    if (i == 11) { return ("median", 1, 32); }
+    if (i == 12) { return ("stddev", 1, 32); }
+    if (i == 13) { return ("min", 2, 32); }
+    if (i == 14) { return ("max", 2, 32); }
+    if (i == 15) { return ("atan2", 2, 2); }
+    if (i == 16) { return ("sqrt", 1, 1); }
+    if (i == 17) { return ("abs", 1, 1); }
+    if (i == 18) { return ("pow", 2, 2); }
     # 2.6.0: integer functions, checked against the library when the
     # arguments are small integers (fuzz_ntheory checks the library itself).
-    if (i == 19) { return "mobius"; }
-    if (i == 20) { return "numdiv"; }
-    if (i == 21) { return "sigma"; }
-    if (i == 22) { return "carmichael"; }
-    if (i == 23) { return "isqrt"; }
-    if (i == 24) { store64(out_arity, 2); return "modinv"; }
-    if (i == 25) { store64(out_arity, 2); return "jacobi"; }
-    store64(out_arity, 3);
-    return "modpow";
+    if (i == 19) { return ("mobius", 1, 1); }
+    if (i == 20) { return ("numdiv", 1, 1); }
+    if (i == 21) { return ("sigma", 1, 1); }
+    if (i == 22) { return ("carmichael", 1, 1); }
+    if (i == 23) { return ("isqrt", 1, 1); }
+    if (i == 24) { return ("modinv", 2, 2); }
+    if (i == 25) { return ("jacobi", 2, 2); }
+    if (i == 26) { return ("modpow", 3, 3); }
+    # 2.10.0, from _FZ_FN_NEW on
+    if (i == 27) { return ("perm", 2, 2); }
+    if (i == 28) { return ("mod", 2, 2); }
+    if (i == 29) { return ("clamp", 3, 3); }
+    if (i == 30) { return ("cbrt", 1, 1); }
+    if (i == 31) { return ("hypot", 2, 2); }
+    if (i == 32) { return ("lerp", 3, 3); }
+    if (i == 33) { return ("log", 1, 2); }
+    if (i == 34) { return ("svar", 2, 32); }
+    if (i == 35) { return ("sstdev", 2, 32); }
+    if (i == 36) { return ("erf", 1, 1); }
+    if (i == 37) { return ("erfc", 1, 1); }
+    if (i == 38) { return ("gamma", 1, 1); }
+    return ("lgamma", 1, 1);
 }
 
 # Argument kinds: 0 small integer 0..60, 1 negative integer, 2 fraction,
@@ -351,6 +369,10 @@ fn _fz_check_ntheory_name(buf, fi, r, err, v0, v1, v2) {
     if (fi == 26) {
         if (v2 >= 1) { want = mod_pow(v0 % v2, v1, v2); } else { ok = 0; }
     }
+    if (fi == 27) {
+        var pt, pv = abaco_perm(v0, v1);
+        if (is_ok(pt) == 1) { want = pv; } else { ok = 0; }
+    }
     if (ok == 0) {
         if (err != ABACO_ERR_MATH) { _fz_puts(buf); _fz_fail(" refused by the library but not ABACO_ERR_MATH"); }
         return 0;
@@ -360,14 +382,32 @@ fn _fz_check_ntheory_name(buf, fi, r, err, v0, v1, v2) {
     return 0;
 }
 
+# The lcm of v[0..n), every one from 0 to 60, or -1 when it exceeds an i64.
+fn _fz_lcm(v, n) {
+    var i = 0;
+    while (i < n) {
+        if (load64(v + 8 * i) == 0) { return 0; }
+        i = i + 1;
+    }
+    var m = 1;
+    i = 0;
+    while (i < n) {
+        var x = load64(v + 8 * i);
+        x = x / _fz_gcd(m, x);
+        if (m > 9223372036854775807 / x) { return 0 - 1; }
+        m = m * x;
+        i = i + 1;
+    }
+    return m;
+}
+
 # One call to a named function with adversarial arguments.
 fn _fz_call_shape(e) {
-    var arb = alloc(8);
     var fi = _fz_u(_FZ_FN_N);
-    var name = _fz_fn(fi, arb);
-    var arity = load64(arb);
-    var nargs = arity;
-    if (arity < 0 || _fz_u(8) == 0) { nargs = _fz_u(40) + 1; }
+    var name, few, many = _fz_fn(fi);
+    var nargs = few + _fz_u(many - few + 1);
+    if (_fz_u(8) == 0) { nargs = _fz_u(40) + 1; }
+    var v: i64[40];
     var buf = alloc(40 * 24 + 32);
     var nl = strlen(name);
     memcpy(buf, name, nl);
@@ -375,6 +415,7 @@ fn _fz_call_shape(e) {
     store8(buf + pos, 40); pos = pos + 1;
     var bad = 0;          # some argument is a fraction, NaN, Inf or |x| >= 2^63
     var nan = 0;
+    var frac = 0;
     var allsmall = 1;
     var v0 = 0;
     var v1 = 0;
@@ -389,7 +430,9 @@ fn _fz_call_shape(e) {
         memcpy(buf + pos, t, strlen(t)); pos = pos + strlen(t);
         if (kind >= 2) { bad = 1; }
         if (kind == 5) { nan = 1; }
+        if (kind == 2) { frac = 1; }
         if (kind != 0) { allsmall = 0; }
+        v[i] = small;
         if (i == 0) { v0 = small; }
         if (i == 1) { v1 = small; }
         if (i == 2) { v2 = small; }
@@ -406,15 +449,19 @@ fn _fz_call_shape(e) {
         }
         return 0;
     }
-    if (arity >= 0 && nargs != arity) {
+    if (nargs < few || nargs > many) {
         if (err != ABACO_ERR_ARITY) { _fz_puts(buf); _fz_fail(" wrong argument count is not ABACO_ERR_ARITY"); }
         return 0;
     }
     var intfn = 0;
-    if (fi <= 9 || fi >= 19) { intfn = 1; }
+    if (fi <= 9 || (fi >= 19 && fi <= _FZ_FN_NEW)) { intfn = 1; }
     if (intfn == 1 && bad == 1) {
         if (fi == 6) {
             if (err != ABACO_ERR_NONE || r != 0) { _fz_puts(buf); _fz_fail(" isprime of a non-integer is not 0"); }
+        } elif (fi == 7 && frac == 1) {
+            if (err != ABACO_ERR_NONE || r != 0x400A_9639_0899_A074) {
+                _fz_puts(buf); _fz_fail(" factorial(2.5) is not Gamma(3.5)");
+            }
         } elif (err != ABACO_ERR_MATH) {
             _fz_puts(buf); _fz_fail(" integer function took a non-integer argument");
         }
@@ -423,10 +470,19 @@ fn _fz_call_shape(e) {
     if (allsmall == 1 && fi <= 3) {
         var want = 0;
         var ok = 1;
-        if (fi == 0) { want = _fz_gcd(v0, v1); }
+        if (fi == 0) {
+            i = 0;
+            while (i < nargs) {
+                want = _fz_gcd(want, v[i]);
+                i = i + 1;
+            }
+        }
         if (fi == 1) {
-            if (v0 == 0 || v1 == 0) { want = 0; }
-            else { want = v0 / _fz_gcd(v0, v1) * v1; }
+            want = _fz_lcm(&v, nargs);
+            if (want < 0) {
+                if (err != ABACO_ERR_MATH) { _fz_puts(buf); _fz_fail(" an lcm past an i64 is not ABACO_ERR_MATH"); }
+                return 0;
+            }
         }
         if (fi >= 2) {
             if (v1 > v0) { want = 0; }
@@ -438,8 +494,8 @@ fn _fz_call_shape(e) {
         }
         return 0;
     }
-    if (allsmall == 1 && fi >= 19) { _fz_check_ntheory_name(buf, fi, r, err, v0, v1, v2); }
-    if (nan == 1 && (fi == 10 || fi == 11 || fi == 12)) {
+    if (allsmall == 1 && fi >= 19 && fi <= _FZ_FN_NEW) { _fz_check_ntheory_name(buf, fi, r, err, v0, v1, v2); }
+    if (nan == 1 && (fi == 10 || fi == 11 || fi == 12 || fi == 34 || fi == 35)) {
         if (err != ABACO_ERR_NONE || f64_eq(r, r) == 1) {
             _fz_puts(buf);
             _fz_fail(" statistic of a NaN argument is not NaN");
@@ -687,10 +743,11 @@ fn _fz_grammar(buf, pos, depth) {
         store8(buf + pos, 41);
         return pos + 1;
     }
-    var f: i64[14];
+    var f: i64[20];
     f[0] = "sqrt("; f[1] = "sin("; f[2] = "ln("; f[3] = "exp("; f[4] = "floor("; f[5] = "tanh("; f[6] = "asinh(";
     f[7] = "tan("; f[8] = "round("; f[9] = "deg("; f[10] = "abs("; f[11] = "isqrt("; f[12] = "atan("; f[13] = "log10(";
-    pos = _fz_put(buf, pos, f[_fz_u(14)]);
+    f[14] = "erf("; f[15] = "erfc("; f[16] = "gamma("; f[17] = "lgamma("; f[18] = "cbrt("; f[19] = "factorial(";
+    pos = _fz_put(buf, pos, f[_fz_u(20)]);
     pos = _fz_grammar(buf, pos, depth - 1);
     store8(buf + pos, 41);
     return pos + 1;
@@ -754,6 +811,202 @@ fn _fz_exact(e) {
     var ex = (r >> 52) & 2047;
     if (err == ABACO_ERR_NONE && eval_err(e) == ABACO_ERR_NONE && ex > 0 && ex < 2046) {
         if (f64_eq(twice, f64_mul(r, f64_from(2))) == 0) { _fz_fail("exact 2*(x) is not twice x"); }
+    }
+    return 0;
+}
+
+# ---- The functions of 2.10.0 ----
+
+# A number to call them with, as the variable `name`: a small fraction, one next to
+# an integer, one up to 256, one of any size to 2^60 or, for wild = 1, any bits at
+# all.
+fn _fz_variable(e, name, wild) {
+    var x = f64_from(_fz_u(81) - 40);
+    var k = _fz_u(5 + 2 * wild);
+    if (k == 0) { x = f64_div(x, f64_from(1 << _fz_u(4))); }
+    if (k == 1) { x = f64_add(x, f64_div(f64_from(2 * _fz_u(2) - 1), f64_from(1 << _fz_u(48)))); }
+    if (k == 2) { x = f64_div(f64_from(_fz_u(0x0020_0000_0000_0000)), f64_from(1 << (44 + _fz_u(9)))); }
+    if (k == 3) {
+        x = f64_mul(f64_from(_fz_u(0x0020_0000_0000_0000)), f64_from(1 << _fz_u(61)));
+        x = f64_div(x, f64_from(1 << (30 + _fz_u(30))));
+        x = f64_div(x, f64_from(1 << _fz_u(53)));
+    }
+    if (k == 4) { x = f64_div(f64_from(_fz_u(1 << 40)), f64_from(1 << 32)); }
+    if (k >= 5) { x = _fz_rand(); }
+    if (_fz_u(2) == 0) { x = f64_neg(x); }
+    Evaluator_set_variable(e, name, x);
+    return x;
+}
+
+fn _fz_blame(text, x, y, z, msg) {
+    _fz_puts(text);
+    _fz_puts(" for x, y, z = ");
+    fmt_hex(x);
+    _fz_puts(" ");
+    fmt_hex(y);
+    _fz_puts(" ");
+    fmt_hex(z);
+    _fz_puts(": ");
+    _fz_fail(msg);
+    return 0;
+}
+
+# 1 when f64s a and b are one number, or both NaN.
+fn _fz_same(a, b) {
+    if (f64_eq(a, a) == 0) { return f64_eq(b, b) == 0; }
+    return f64_eq(a, b);
+}
+
+# One text on wild arguments gives the same answer from both evaluators. All the
+# functions of the table take part but the integer ones.
+fn _fz_agree(e) {
+    var fi = 10 + _fz_u(6);
+    if (_fz_u(5) > 0) { fi = _FZ_FN_NEW + 1 + _fz_u(_FZ_FN_N - _FZ_FN_NEW - 1); }
+    var name, few, many = _fz_fn(fi);
+    if (many > 6) { many = 6; }
+    var n = few + _fz_u(many - few + 1);
+    var wild = _fz_u(2);
+    var x = _fz_variable(e, "x", wild);
+    var y = _fz_variable(e, "y", wild);
+    var z = _fz_variable(e, "z", wild);
+    var buf: i64[32];
+    var pos = _fz_put(&buf, 0, name);
+    var i = 0;
+    while (i < n) {
+        store8(&buf + pos, 44);
+        if (i == 0) { store8(&buf + pos, 40); }
+        store8(&buf + pos + 1, 120 + (i + _fz_u(2)) % 3);
+        pos = pos + 2;
+        i = i + 1;
+    }
+    store8(&buf + pos, 41);
+    store8(&buf + pos + 1, 0);
+    var a = Evaluator_eval(e, &buf);
+    var err = eval_err(e);
+    var b = Evaluator_eval_exact(e, &buf);
+    if (eval_err(e) != err) { _fz_blame(&buf, x, y, z, "the evaluators do not agree on an error"); }
+    # The exact evaluator has one zero: Gamma is +Inf there, and an angle +0's.
+    var minus = 0x8000_0000_0000_0000;
+    if (x == minus || y == minus || z == minus) {
+        if (fi == 38 && b == 0x7FF0_0000_0000_0000) { a = f64_abs(a); }
+        if (fi == 15) { return 0; }
+    }
+    if (_fz_same(a, b) == 0) { _fz_blame(&buf, x, y, z, "the evaluators do not agree"); }
+    return 0;
+}
+
+# A text that is the integer `want` for every x, y, z it is given.
+fn _fz_holds(e, text, want, x, y, z) {
+    var r = Evaluator_eval_exact(e, text);
+    if (eval_err(e) != ABACO_ERR_NONE) { _fz_blame(text, x, y, z, "an identity does not evaluate"); }
+    if (f64_eq(r, f64_from(want)) == 0) { _fz_blame(text, x, y, z, "an identity does not hold"); }
+    return 0;
+}
+
+# The evaluation by Evaluator_eval of two texts, which are to give one number.
+fn _fz_equal(e, a, b, x, y, z) {
+    var p = Evaluator_eval(e, a);
+    var perr = eval_err(e);
+    var q = Evaluator_eval(e, b);
+    if (perr != eval_err(e) || _fz_same(p, q) == 0) { _fz_blame(a, x, y, z, b); }
+    return 0;
+}
+
+# A function of a number known only to within a radius: w is 0, as a square root
+# squared less what it is the root of, so f(x + w) is f(x). Were a radius too
+# small, the sign of the difference would be taken from its midpoint.
+# Past 36 or so e^(-x^2), as far as erf is from 1, is too small to decide this.
+fn _fz_radius(e) {
+    var x = _fz_variable(e, "x", 0);
+    while (f64_gt(f64_abs(x), f64_from(36)) == 1 || f64_eq(f64_add(x, x), f64_floor(f64_add(x, x))) == 1) {
+        x = _fz_variable(e, "x", 0);
+    }
+    var y = _fz_variable(e, "y", 0);
+    var z = f64_from(2 + _fz_u(60));
+    Evaluator_set_variable(e, "z", z);
+    var k = _fz_u(7);
+    if (k == 0) { _fz_holds(e, "sign(erf(x+1e20*(sqrt(z)^2-z))-erf(x))", 0, x, y, z); }
+    if (k == 1) { _fz_holds(e, "sign(erfc(x+1e20*(sqrt(z)^2-z))-erfc(x))", 0, x, y, z); }
+    if (k == 2) { _fz_holds(e, "sign(gamma(x+1e20*(sqrt(z)^2-z))-gamma(x))", 0, x, y, z); }
+    if (k == 3) { _fz_holds(e, "sign(lgamma(x+1e20*(sqrt(z)^2-z))-lgamma(x))", 0, x, y, z); }
+    if (k == 4) { _fz_holds(e, "sign(cbrt(x+1e20*(sqrt(z)^2-z))-cbrt(x))", 0, x, y, z); }
+    if (k == 5) { _fz_holds(e, "sign(hypot(x+1e20*(sqrt(z)^2-z),y)-hypot(x,y))", 0, x, y, z); }
+    if (k == 6) { _fz_holds(e, "sign((x+1e20*(sqrt(z)^2-z))!-x!)", 0, x, y, z); }
+    return 0;
+}
+
+fn _fz_identities(e) {
+    var x = _fz_variable(e, "x", 0);
+    var y = _fz_variable(e, "y", 0);
+    var z = _fz_variable(e, "z", 0);
+    var nought = f64_from(0);
+    var k = _fz_u(12);
+    if (k <= 3) {
+        # Gamma, away from its poles and those of the formula
+        while (f64_eq(f64_add(x, x), f64_floor(f64_add(x, x))) == 1 || f64_gt(f64_abs(x), f64_from(2000)) == 1) {
+            x = _fz_variable(e, "x", 0);
+        }
+        if (k == 0) { _fz_holds(e, "gamma(x+1)/(x*gamma(x))", 1, x, y, z); }
+        if (k == 1) { _fz_holds(e, "gamma(x)*gamma(1-x)*sin(pi*x)/pi", 1, x, y, z); }
+        if (k == 2) { _fz_holds(e, "gamma(x)*gamma(x+0.5)*2^(2*x-1)/(sqrt(pi)*gamma(2*x))", 1, x, y, z); }
+        if (k == 3) { _fz_holds(e, "exp(lgamma(x))/abs(gamma(x))", 1, x, y, z); }
+        return 0;
+    }
+    if (k == 4) {
+        _fz_holds(e, "erf(x)+erfc(x)", 1, x, y, z);
+        _fz_holds(e, "erfc(x)+erfc(0-x)", 2, x, y, z);
+        # One of these comes from the asymptotic series, and the other, wanting
+        # more bits, from the Taylor series, for most x here.
+        x = f64_add(f64_from(10), f64_div(f64_from(_fz_u(1 << 40)), f64_from(1 << 36)));
+        Evaluator_set_variable(e, "x", x);
+        var tail = Evaluator_eval(e, "erfc(x)");
+        if (tail != Evaluator_eval_exact(e, "1+erfc(x)-1")) {
+            _fz_blame("1+erfc(x)-1", x, y, z, "is not erfc(x)");
+        }
+    }
+    if (k == 5 && f64_eq(x, nought) == 0) { _fz_holds(e, "cbrt(x)^3/x", 1, x, y, z); }
+    if (k == 6 && (f64_eq(x, nought) == 0 || f64_eq(y, nought) == 0)) {
+        _fz_holds(e, "hypot(x,y)/sqrt(x^2+y^2)", 1, x, y, z);
+    }
+    if (k == 7) {
+        x = f64_abs(x);
+        y = f64_abs(y);
+        Evaluator_set_variable(e, "x", x);
+        Evaluator_set_variable(e, "y", y);
+        var one = f64_from(1);
+        if (f64_eq(x, nought) == 0 && f64_eq(y, nought) == 0 && f64_eq(x, one) == 0 && f64_eq(y, one) == 0) {
+            _fz_holds(e, "log(x,y)*ln(y)/ln(x)", 1, x, y, z);
+        }
+    }
+    if (k == 8) {
+        _fz_holds(e, "lerp(x,y,z)-(x+z*(y-x))", 0, x, y, z);
+        _fz_equal(e, "lerp(x,y,0)", "x", x, y, z);
+        _fz_equal(e, "lerp(x,y,1)", "y", x, y, z);
+    }
+    if (k == 9 && (f64_eq(x, y) == 0 || f64_eq(x, z) == 0)) {
+        _fz_holds(e, "sstdev(x,y,z)^2/svar(x,y,z)", 1, x, y, z);
+        _fz_holds(e, "stddev(x,y,z)^2*3/(2*svar(x,y,z))", 1, x, y, z);
+    }
+    if (k == 10) {
+        if (f64_eq(y, nought) == 1) {
+            Evaluator_eval(e, "mod(x,y)");
+            if (eval_err(e) != ABACO_ERR_DIV_ZERO) { _fz_blame("mod(x,y)", x, y, z, "is not a division by zero"); }
+            return 0;
+        }
+        _fz_holds(e, "mod(x,y)-(x-y*floor(x/y))", 0, x, y, z);
+        var r = f64_div(Evaluator_eval(e, "mod(x,y)"), y);
+        if (f64_ge(r, nought) == 0 || f64_le(r, f64_from(1)) == 0) {
+            _fz_blame("mod(x,y)", x, y, z, "is not between 0 and y");
+        }
+    }
+    if (k == 11) {
+        _fz_equal(e, "max(x,y,z,1)", "max(x,max(y,max(z,1)))", x, y, z);
+        _fz_equal(e, "min(x,y,z,1)", "min(x,min(y,min(z,1)))", x, y, z);
+        if (f64_le(y, z) == 1) { _fz_equal(e, "clamp(x,y,z)", "min(max(x,y),z)", x, y, z); }
+        else {
+            Evaluator_eval(e, "clamp(x,y,z)");
+            if (eval_err(e) != ABACO_ERR_MATH) { _fz_blame("clamp(x,y,z)", x, y, z, "takes bounds out of order"); }
+        }
     }
     return 0;
 }
@@ -833,6 +1086,9 @@ fn main() {
         if (iter % 4 == 1) { _fz_call_shape(ev); }
         _fz_literal_midpoint(ev);
         _fz_exact(ev);
+        _fz_agree(ev);
+        _fz_identities(ev);
+        if (iter % 64 == 5) { _fz_radius(ev); }               # it takes the last pass
 
         # Whitespace idempotence + commutativity on synthesized valid exprs.
         # a in [1..1000), b in [1..1000).

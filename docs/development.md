@@ -35,7 +35,7 @@ cyrius test
 cyrius test tests/test_ai.tcyr
 ```
 
-Expected output: `11 passed, 0 failed` (one per suite). Each suite prints its
+Expected output: `12 passed, 0 failed` (one per suite). Each suite prints its
 own `N passed, 0 failed (N total)` line; the current assertion count is in
 [`development/state.md`](development/state.md).
 

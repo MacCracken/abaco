@@ -221,6 +221,49 @@ fn binom_refused(n, k) {
     return is_err_result(t);
 }
 
+fn perm_val(n, k) {
+    var t, v = abaco_perm(n, k);
+    if (is_ok(t) == 0) { return 0 - 1; }
+    return v;
+}
+fn perm_refused(n, k) {
+    var t, v = abaco_perm(n, k);
+    return is_err_result(t);
+}
+
+# abaco_perm is exact for every P(n, k) that fits in i64: for each k from 2 to 7
+# the largest n whose P(n, k) does, and the next, which does not (the values are
+# Python's math.perm).
+fn test_abaco_perm() {
+    assert_eq(perm_val(0, 0), 1, "P(0,0)");
+    assert_eq(perm_val(5, 0), 1, "P(5,0)");
+    assert_eq(perm_val(5, 2), 20, "P(5,2)");
+    assert_eq(perm_val(5, 5), 120, "P(5,5)");
+    assert_eq(perm_val(5, 7), 0, "P(5,7) = 0, k > n");
+    assert_eq(perm_val(25, 13), 32382376266240000, "P(25,13)");
+    assert_eq(perm_val(20, 20), 2432902008176640000, "P(20,20) = 20!");
+    assert_eq(perm_val(20, 19), 2432902008176640000, "P(20,19) = 20!");
+    assert_eq(perm_refused(21, 21), 1, "P(21,21) overflows");
+    assert_eq(perm_val(9223372036854775807, 1), 9223372036854775807, "P(i64_MAX,1)");
+    assert_eq(perm_refused(9223372036854775807, 2), 1, "P(i64_MAX,2) overflows, no wrap");
+    assert_eq(perm_refused(9223372036854775807, 9223372036854775807), 1, "P(i64_MAX,i64_MAX) returns at once");
+    assert_eq(perm_refused(0 - 1, 0), 1, "P(-1,0) refused");
+    assert_eq(perm_refused(2, 0 - 1), 1, "P(2,-1) refused");
+    assert_eq(perm_val(3037000500, 2), 9223372033963249500, "P(n,2), the largest n");
+    assert_eq(perm_val(2097153, 3), 9223372036852678656, "P(n,3), the largest n");
+    assert_eq(perm_val(55110, 4), 9223045689887326440, "P(n,4), the largest n");
+    assert_eq(perm_val(6210, 5), 9220585194601079040, "P(n,5), the largest n");
+    assert_eq(perm_val(1450, 6), 9198343437354036000, "P(n,6), the largest n");
+    assert_eq(perm_val(515, 7), 9222879462222182400, "P(n,7), the largest n");
+    assert_eq(perm_refused(3037000501, 2), 1, "P(n,2), the next n");
+    assert_eq(perm_refused(2097154, 3), 1, "P(n,3), the next n");
+    assert_eq(perm_refused(55111, 4), 1, "P(n,4), the next n");
+    assert_eq(perm_refused(6211, 5), 1, "P(n,5), the next n");
+    assert_eq(perm_refused(1451, 6), 1, "P(n,6), the next n");
+    assert_eq(perm_refused(516, 7), 1, "P(n,7), the next n");
+    return 0;
+}
+
 # abaco_binomial is exact for every C(n, k) that fits in i64 (CHANGELOG 2.4.9).
 # ganita's binomial, which the evaluator used through 2.4.8, multiplies before
 # it divides and refused every result above i64_MAX / k: each "ganita" row below
@@ -697,6 +740,7 @@ fn main() {
     test_fibonacci();
     test_binomial();
     test_abaco_binomial();
+    test_abaco_perm();
     test_is_prime_pseudoprimes();
     test_is_prime_bounds();
     test_factor_refused();

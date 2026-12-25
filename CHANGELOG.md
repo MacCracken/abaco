@@ -5,6 +5,75 @@ All notable changes to Abaco will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.10.0] — 2026-12-24
+
+**More functions in expressions: Γ, erf, cube root, hypot, any logarithm, sample
+statistics.** Twelve names more, 68 in all, in both evaluators; the ones of real
+numbers are the f64 nearest to the exact result, with the same bits on every target,
+like the others since 2.9.0. What a caller may notice is in the
+[upgrade notes](docs/guides/consuming-abaco.md#2100--more-functions-in-expressions).
+
+Suite 7088 → **8845** asserts in 12 files; fuzz 5/5 at 20,000 iterations and
+`fuzz_eval` at 1,000,000; fmt / lint / vet clean; aarch64 (qemu) green.
+
+### Added
+
+- **`gamma(x)`, `lgamma(x)` (ln |Γ|), `erf(x)` and `erfc(x)`.** The roadmap had planned a
+  port of fdlibm into ganita, within a unit or so; they are computed by abaco's own
+  exact arithmetic instead, which `Evaluator_eval_exact` needs in any case
+  ([ADR 0006](docs/adr/0006-special-functions.md)): `gamma(0.5)^2` is π there. 20–80 µs a
+  call, and `erfc` of 6 to 10 up to 0.3 ms. Special values are C's: `gamma(0)` is +Inf,
+  `gamma(-1)` NaN, `lgamma(-1)` +Inf.
+- **`x!` and `factorial(x)` for an x that is no integer: Γ(x + 1).** `3.5!` was
+  `ABACO_ERR_MATH`, which a negative integer and a result past the largest f64 still
+  are.
+- **`cbrt(x)`, `hypot(x, y)`, `lerp(a, b, t)`** (a + t(b − a), rounded once) and
+  **`clamp(x, lo, hi)`**.
+- **`log(x, b)`**, the logarithm to the base b, beside `log(x)`: `log(8, 2)` is 3 and
+  `log(1/9, 3)` is −2 in the exact evaluator.
+- **`min`, `max`, `gcd` and `lcm` of 2 to 32 numbers.** Three were `ABACO_ERR_ARITY`.
+- **`mod(a, b)`**, the floored modulo of `%` as a function: `mod(7, -3)` is −2, where
+  `7 % -3` is 7 % − 3.
+- **`perm(n, k)`**, n!/(n − k)!, worked out exactly and `ABACO_ERR_MATH` where it is past
+  i64, and the library function under it, `abaco_perm`, which returns the i64.
+- **`svar` and `sstdev`**, the variance and the standard deviation of a sample (over
+  n − 1), beside the population's `stddev`.
+
+### Changed
+
+- **`stddev` is correctly rounded.** Of ordinary data about one result in six was
+  one unit off. It takes 4 % more instructions.
+- **A call to a function** takes up to 2.5 % more instructions, for the longer table of
+  names; expressions without one take the same.
+- **`(0-1e3000)!` in the exact evaluator is `ABACO_ERR_UNDECIDED`**, and so is the
+  factorial of any other negative number too large to be told from an integer: past
+  6,800 bits without its factors of two, or about 2^3480 for an irrational one. It was
+  `ABACO_ERR_MATH`, as every number but a small integer was.
+
+### Fixed
+
+- **An exact `stddev` could be −Inf**, where the first number to lie more than 2^(2^40)
+  from the mean lay below it. It is +Inf.
+
+### Checked
+
+- Against mpmath and Python fractions at 1,200 to 3,000 bits: every function of real
+  numbers on 388,000 random and chosen f64 arguments in both evaluators, and 31,500
+  expressions with fractions and irrational arguments in the exact one. All are the
+  nearest f64.
+- Four independent reviews of the change, each after the first also of the repairs
+  that followed the one before
+  ([report](docs/audit/2026-12-24-functions-audit.md)). What they and the sweeps found
+  in the drafts, wrong answers for numbers near 2^(2^40), factorials beside 0 and two
+  crashes among it, is repaired, with tests that fail without the repairs.
+- `fuzz_eval` ties the functions to each other (recurrence, reflection and duplication
+  of Γ, erf + erfc, cbrt(x)³ and so on), and compares the two evaluators on any f64
+  bits. It catches each of eight faults planted in copies. The tests catch 39
+  others, planted where the reviews had found no test that would notice and in the
+  repairs that followed.
+- With every allocation refused in turn, and the work limit reached at every point, over
+  2,400 calls: an error value each time, and no crash.
+
 ## [2.9.1] — 2026-12-24
 
 **The P(-1) audit: exact evaluation made sound, unit conversions rounded once, and

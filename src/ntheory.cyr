@@ -419,6 +419,25 @@ fn abaco_binomial(n, k) {
     return Ok(r);
 }
 
+# -- Permutations P(n, k) --
+#
+# Ok(n (n - 1) ... (n - k + 1)) whenever it fits in i64, exactly; Err(0) when it
+# does not, or for a negative n or k. k > n is Ok(0) and k = 0 is Ok(1). Every
+# factor is at least 1, so the product only grows and the first one past i64
+# settles it: at most 21 factors are met. Knuth, TAOCP Vol. 1 (3rd ed.), §1.2.5.
+fn abaco_perm(n, k) {
+    if (n < 0 || k < 0) { return Err(0); }
+    if (k > n) { return Ok(0); }
+    var r = 1;
+    var i = 0;
+    while (i < k) {
+        if (r > ABACO_I64_MAX / (n - i)) { return Err(0); }
+        r = r * (n - i);
+        i = i + 1;
+    }
+    return Ok(r);
+}
+
 # ================================================================
 # 2.6.0 — modular arithmetic, integer roots, multiplicative functions
 # ================================================================

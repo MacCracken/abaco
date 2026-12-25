@@ -35,7 +35,8 @@
 # the first thing that went wrong; the working precision; whether it is the last
 # pass; the largest and the smallest binary exponent met (0 if none is above or
 # below it); the sign of an overflow; pi and ln 2 at each precision of
-# _xr_level, from _XC_PI and _XC_LN2 on; and the work done since _xr_begin.
+# _xr_level, from _XC_PI and _XC_LN2 on; the work done since _xr_begin; and the
+# coefficients of Stirling's series at each of those precisions.
 enum XrState {
     _XC_MEM = 0;
     _XC_KEEP = 8;
@@ -49,7 +50,8 @@ enum XrState {
     _XC_PI = 72;
     _XC_LN2 = 200;
     _XC_WORK = 328;
-    _XC_SIZE = 336;
+    _XC_STIRLING = 336;
+    _XC_SIZE = 464;
 }
 
 # A number. A rational (BALL 0) is S * (N/D) * 2^E with N and D odd naturals
@@ -746,6 +748,31 @@ fn _xr_nat_sqrt(c, a) {
     return x;
 }
 
+# The cube root of a, rounded down: Newton's iteration from above, which goes
+# down to it and there stops (Cohen 1993, algorithm 1.7.1, for the square root's). The
+# start is the root of a's first bits, taken up, and right to half of its own.
+fn _xr_nat_cbrt(c, a) {
+    if (a == 0) { return 0; }
+    var bits = _xr_nat_bits(a);
+    if (bits < 4) { return _xr_nat_of(c, bits > 0); }
+    var x = 0;
+    if (bits <= 12) {
+        x = _xr_nat_of(c, 1 << ((bits + 2) / 3));
+    } else {
+        var k = bits / 6;
+        x = _xr_nat_add(c, _xr_nat_cbrt(c, _xr_nat_shr(c, a, 3 * k)), _xr_nat_of(c, 1));
+        x = _xr_nat_shl(c, x, k);
+    }
+    loop {
+        var q = _xr_nat_div(c, a, _xr_nat_mul(c, x, x), 0);
+        var y = _xr_nat_div(c, _xr_nat_add(c, _xr_nat_shl(c, x, 1), q), _xr_nat_of(c, 3), 0);
+        if (y == 0) { return 0; }
+        if (_xr_nat_cmp(y, x) >= 0) { return x; }
+        x = y;
+    }
+    return 0;
+}
+
 # a^k, for k >= 0.
 fn _xr_nat_pow(c, a, k) {
     var r = _xr_nat_of(c, 1);
@@ -990,6 +1017,16 @@ fn _xr_ball(c, s, n, e, rm, re) {
     }
     if (load64(n) == 0) { s = 0; }
     return _xr_seen(c, _xr_num(c, 1, s, n, 0, e, rm, re));
+}
+
+# Notes v as met, and none of the other numbers met since c.top and c.low were `top`
+# and `low`: they were steps on the way to v.
+fn _xr_noted(c, v, top, low) {
+    store64(c + _XC_TOP, top);
+    store64(c + _XC_LOW, low);
+    if (v == 0) { return 0; }
+    if (load64(load64(v + _XN_N)) == 0 && load64(v + _XN_RM) != 0) { store64(c + _XC_LOW, 0 - _XR_FAR); }
+    return _xr_seen(c, v);
 }
 
 # v as a ball at c.prec bits.
@@ -1505,6 +1542,22 @@ fn _xr_fix_div(r, a, n, d) {
     return _xr_fix_trim(r, n);
 }
 
+# Multiplies the `n` limbs at a by m < 2^28, in place. Returns the count, which may
+# be one more.
+fn _xr_fix_scale(a, n, m) {
+    var k = 0;
+    var x = 0;
+    while (k < n) {
+        x = x + load64(a + 8 * k) * m;
+        store64(a + 8 * k, x & _XR_MASK);
+        x = x >> 28;
+        k = k + 1;
+    }
+    if (x == 0) { return n; }
+    store64(a + 8 * n, x);
+    return n + 1;
+}
+
 # Adds the `n` limbs at a, times s = 1 or -1, to the natural `sum`, which keeps
 # `room` limbs and never goes below zero.
 fn _xr_fix_add(sum, room, a, n, s) {
@@ -1523,11 +1576,14 @@ fn _xr_fix_add(sum, room, a, n, s) {
 
 # `l` + 2 limbs of zero with `whole` as the integer part, as a natural that is
 # still to be trimmed.
-fn _xr_fix_new(c, l, whole) {
-    var a = _xr_nat(c, l + 2);
+fn _xr_fix_new(c, l, whole) { return _xr_fix_room(c, l + 2, l, whole); }
+
+# The same with `room` limbs, more than l.
+fn _xr_fix_room(c, room, l, whole) {
+    var a = _xr_nat(c, room);
     if (a == 0) { return 0; }
     var k = 1;
-    while (k <= l + 2) {
+    while (k <= room) {
         store64(a + 8 * k, 0);
         k = k + 1;
     }
@@ -1719,6 +1775,98 @@ fn _xr_sqrt(c, x) {
     return _xr_ball(c, 1, r, at, rm, re);
 }
 
+# 1 for a v that is zero or, on the last pass, is taken for it; `v` holds zero.
+fn _xr_none(c, v) { return load64(v + _XN_RM) == 0 || _xr_is_tiny(c, v) == 1; }
+
+# 1 when v may be zero: a rational that is, or a ball that holds it.
+fn _xr_holds_zero(v) {
+    if (load64(v + _XN_RM) == 0) { return load64(v + _XN_S) == 0; }
+    var m, e = _xr_mag_nat_low(load64(v + _XN_N), load64(v + _XN_E));
+    m, e = _xr_mag_less(m, e, load64(v + _XN_RM), load64(v + _XN_RE));
+    return m == 0;
+}
+
+# A k with |v| <= 2^k for every number v may be, and not much more; v is not 0.
+fn _xr_reach(v) {
+    if (load64(v + _XN_BALL) == 0) { return _xr_top(v); }
+    var m, e = _xr_mag_nat(load64(v + _XN_N), load64(v + _XN_E));
+    m, e = _xr_mag_add(m, e, load64(v + _XN_RM), load64(v + _XN_RE));
+    return e + _xr_bitlen(m);
+}
+
+# Zero, give or take 2^k, for a value found to be no larger.
+fn _xr_within(c, k) { return _xr_num(c, 1, 0, _xr_nat(c, 0), 0, 0, 1, k); }
+
+# The cube root of x, with x's sign: a rational when x is the cube of one.
+fn _xr_cbrt(c, x) {
+    if (x == 0 || load64(c + _XC_CODE) != 0) { return 0; }
+    if (_xr_holds_zero(x) == 1) {
+        if (_xr_none(c, x) == 1) { return _xr_int(c, 0); }
+        return _xr_within(c, _xr_reach(x) / 3 + 1);
+    }
+    if (load64(x + _XN_S) < 0) { return _xr_neg(c, _xr_cbrt(c, _xr_neg(c, x))); }
+    var xe = load64(x + _XN_E);
+    if (load64(x + _XN_BALL) == 0 && xe % 3 == 0) {
+        var n = _xr_cube_of(c, load64(x + _XN_N));
+        if (n != 0) {
+            if (load64(x + _XN_D) == 0) { return _xr_rat(c, 1, n, 0, xe / 3); }
+            var d = _xr_cube_of(c, load64(x + _XN_D));
+            if (d != 0) { return _xr_rat(c, 1, n, d, xe / 3); }
+        }
+    }
+    var a = _xr_ball_of(c, x);
+    if (a == 0) { return 0; }
+    var an = load64(a + _XN_N);
+    var ae = load64(a + _XN_E);
+    var k = 3 * load64(c + _XC_PREC) + 6 - _xr_nat_bits(an);
+    if (k < 0) { k = 0; }
+    while ((ae - k) % 3 != 0) { k = k + 1; }
+    var r = _xr_nat_cbrt(c, _xr_nat_shl(c, an, k));
+    var square = _xr_nat_mul(c, r, r);
+    if (square == 0) { return 0; }
+    var at = (ae - k) / 3;
+    # |cbrt x - cbrt a| = |x - a|/(cbrt(x)^2 + cbrt(x*a) + cbrt(a)^2) <=
+    # ra/cbrt(a)^2, and cbrt a is within a unit above r
+    var um, ue = _xr_mag(1, at);
+    var lm, le = _xr_mag_nat_low(square, 2 * at);
+    var rm, re = _xr_mag_div(load64(a + _XN_RM), load64(a + _XN_RE), lm, le);
+    rm, re = _xr_mag_add(rm, re, um, ue);
+    return _xr_ball(c, 1, r, at, rm, re);
+}
+
+# The natural whose cube a is, or 0 when there is none or the code is set.
+fn _xr_cube_of(c, a) {
+    var r = _xr_nat_cbrt(c, a);
+    var cube = _xr_nat_mul(c, _xr_nat_mul(c, r, r), r);
+    if (cube == 0) { return 0; }
+    if (_xr_nat_cmp(cube, a) != 0) { return 0; }
+    return r;
+}
+
+# sqrt(x^2 + y^2). Both are first brought below 1 by one power of 2, so that no
+# square is past the numbers that are followed; exact where the root is.
+fn _xr_hypot(c, x, y) {
+    if (x == 0 || y == 0 || load64(c + _XC_CODE) != 0) { return 0; }
+    x = _xr_abs(c, x);
+    y = _xr_abs(c, y);
+    if (x == 0 || y == 0) { return 0; }
+    if (_xr_holds_zero(x) == 1) {
+        if (_xr_none(c, x) == 1) { return y; }
+    }
+    if (_xr_holds_zero(y) == 1) {
+        if (_xr_none(c, y) == 1) { return x; }
+    }
+    var k = _xr_reach(x);
+    var ky = _xr_reach(y);
+    if (ky > k) { k = ky; }
+    x = _xr_scale(c, x, 0 - k);
+    y = _xr_scale(c, y, 0 - k);
+    var sum = _xr_add(c, _xr_mul(c, x, x), _xr_mul(c, y, y));
+    if (sum == 0) { return 0; }
+    if (_xr_holds_zero(sum) == 1) { return _xr_within(c, k + 1); }
+    return _xr_scale(c, _xr_sqrt(c, sum), k);
+}
+
 # a^2 or, once memory ran out, a.
 fn _xr_square(c, a) {
     var r = _xr_nat_mul(c, a, a);
@@ -1813,6 +1961,46 @@ fn _xr_log10(c, x) {
         if (k == load64(x + _XN_E)) { return _xr_int(c, k); }
     }
     return _xr_div(c, _xr_ln(c, x), _xr_ln(c, _xr_int(c, 10)));
+}
+
+# ln x/ln b, for x > 0, b > 0 and a b that is not 1: exact when x is an integer
+# power of b, as far as _xr_power forms it.
+fn _xr_log(c, x, b) {
+    if (x == 0 || b == 0 || load64(c + _XC_CODE) != 0) { return 0; }
+    if (load64(b + _XN_BALL) == 0 && load64(b + _XN_D) == 0 && load64(b + _XN_E) == 1) {
+        if (_xr_nat_is_one(load64(b + _XN_N)) == 1) { return _xr_log2(c, x); }
+        if (load64(load64(b + _XN_N)) == 1 && load64(load64(b + _XN_N) + 8) == 5) { return _xr_log10(c, x); }
+    }
+    var q = _xr_div(c, _xr_ln(c, x), _xr_ln(c, b));
+    if (q == 0 || load64(x + _XN_BALL) != 0 || load64(b + _XN_BALL) != 0) { return q; }
+    var k = _xr_nearby(c, q);
+    if (k == 0) { return 0; }
+    if (load64(k + _XN_S) == 0 || _xr_top(k) > 41) { return q; }
+    # x = b^k needs x.e = b.e*k, which few have.
+    var be = load64(b + _XN_E);
+    var far = be;
+    if (far < 0) { far = 0 - far; }
+    if (_xr_bitlen(far) + _xr_top(k) > 61 || load64(x + _XN_E) != be * _xr_word(k)) { return q; }
+    # b^k is none of the expression's numbers: it is not noted as met, and where it is
+    # too large to follow it is not x.
+    var top = load64(c + _XC_TOP);
+    var low = load64(c + _XC_LOW);
+    if (load64(k + _XN_S) < 0) { b = _xr_div(c, _xr_int(c, 1), b); }
+    var p = 0;
+    if (b != 0) { p = _xr_power(c, b, _xr_magnitude(k)); }
+    store64(c + _XC_TOP, top);
+    store64(c + _XC_LOW, low);
+    if (load64(c + _XC_CODE) == _XR_HUGE) { store64(c + _XC_CODE, 0); }
+    if (p == 0) { return q; }
+    if (load64(p + _XN_BALL) != 0 || _xr_nat_cmp(load64(p + _XN_N), load64(x + _XN_N)) != 0) { return q; }
+    var pd = load64(p + _XN_D);
+    var xd = load64(x + _XN_D);
+    if (pd == 0 || xd == 0) {
+        if (pd != xd) { return q; }
+    } elif (_xr_nat_cmp(pd, xd) != 0) {
+        return q;
+    }
+    return k;
 }
 
 # x.e when x's odd part is 5^(x.e), or another number.
@@ -1992,6 +2180,575 @@ fn _xr_asinh(c, x) {
 fn _xr_acosh(c, x) {
     var half = _xr_scale(c, _xr_sub(c, x, _xr_int(c, 1)), (0 - 1));
     return _xr_scale(c, _xr_asinh(c, _xr_sqrt(c, half)), 1);
+}
+
+# v with m*2^e more to its radius.
+fn _xr_widen(c, v, m, e) {
+    if (v == 0 || m == 0) { return v; }
+    var b = _xr_ball_of(c, v);
+    if (b == 0) { return 0; }
+    m, e = _xr_mag_add(m, e, load64(b + _XN_RM), load64(b + _XN_RE));
+    return _xr_seen(c, _xr_num(c, 1, load64(b + _XN_S), load64(b + _XN_N), 0, load64(b + _XN_E), m, e));
+}
+
+# The integer part of the centre of v, 0 <= v < 2^62.
+fn _xr_centre(c, v) {
+    var b = _xr_ball_of(c, v);
+    if (b == 0) { return 0; }
+    var n = _xr_nat_move(c, load64(b + _XN_N), load64(b + _XN_E));
+    if (n == 0) { return 0; }
+    return _xr_nat_word(n, 0);
+}
+
+# erf x, or erfc x = 1 - erf x for tail = 1.
+#
+# With a = |x| and z = a^2, erf a is 2a/sqrt(pi)*e^(-z)*_xr_erf_series(z), all of
+# it positive, and erfc a is 1 less that, with bits to spare for what cancels: it
+# is no less than e^(-z)/(2a + 2). Once z is large beside the bits wanted, erfc a
+# is e^(-z)/sqrt(pi*z)*_xr_erfc_series(z) and erf a is 1 less that. The centre of
+# a ball is taken for exact, and its radius r counts at the end: the slope is
+# 2/sqrt(pi)*e^(-z), and from a - r to a + r not above 4*e^(-z) while 2*a*r <= 1.
+fn _xr_erf(c, x, tail) {
+    if (x == 0 || load64(c + _XC_CODE) != 0) { return 0; }
+    var one = _xr_int(c, 1);
+    if (_xr_holds_zero(x) == 1) {
+        var near = x;
+        if (load64(x + _XN_RM) != 0) { near = _xr_within(c, _xr_reach(x) + 1); }
+        if (tail == 1) { return _xr_sub(c, one, near); }
+        return near;
+    }
+    var sign = load64(x + _XN_S);
+    if (_xr_top(x) > 41) {
+        # erfc |x| < e^-(2^80), far too small to follow
+        if (_xr_past(x, 40) == 0) { return _xr_need(c); }
+        if (tail == 0) { return _xr_sub(c, _xr_int(c, sign), _xr_speck(c)); }
+        if (sign > 0) { return _xr_speck(c); }
+        return _xr_sub(c, _xr_int(c, 2), _xr_speck(c));
+    }
+    var a = _xr_abs(c, x);
+    var rm = load64(x + _XN_RM);
+    var re = load64(x + _XN_RE);
+    if (rm != 0) {
+        a = _xr_rat(c, 1, load64(x + _XN_N), 0, load64(x + _XN_E));
+        if (a == 0 || re + 30 + _xr_top(x) + 1 > 0) { return _xr_need(c); }
+    }
+    var prec = load64(c + _XC_PREC);
+    var top = load64(c + _XC_TOP);
+    var low = load64(c + _XC_LOW);
+    var z = _xr_mul(c, a, a);
+    if (z == 0) { return 0; }
+    var whole = 1 << 40;                          # z's integer part, or enough
+    if (load64(load64(z + _XN_N)) == 0) { whole = 0; }
+    elif (_xr_top(z) <= 40) { whole = _xr_centre(c, z); }
+    var far = 10 * whole >= 7 * (prec + 16);      # e^(-z) < 2^-(prec + 16)
+    if (far == 0 && tail == 1 && sign > 0) {
+        store64(c + _XC_PREC, prec + whole * 3 / 2 + 8);
+        z = _xr_mul(c, a, a);
+    }
+    var small = _xr_exp(c, _xr_neg(c, z));
+    var r = 0;
+    if (far) {
+        r = _xr_div(c, _xr_mul(c, small, _xr_erfc_series(c, z, whole)), _xr_sqrt(c, _xr_mul(c, z, _xr_pi(c))));
+        if (tail == 0) { r = _xr_sub(c, one, r); }
+        elif (sign < 0) { r = _xr_sub(c, _xr_int(c, 2), r); }
+    } else {
+        r = _xr_mul(c, _xr_mul(c, _xr_scale(c, a, 1), small), _xr_erf_series(c, z));
+        r = _xr_div(c, r, _xr_sqrt(c, _xr_pi(c)));
+        if (tail == 1) {
+            if (sign > 0) { r = _xr_sub(c, one, r); }
+            else { r = _xr_add(c, one, r); }
+        }
+    }
+    store64(c + _XC_PREC, prec);
+    if (r == 0) { return 0; }
+    # Of the numbers on the way only e^(-z) is noted as met: that is how far erf
+    # is from 1.
+    _xr_noted(c, small, top, low);
+    _xr_seen(c, r);
+    if (rm != 0) {
+        var em, ee = _xr_mag_nat(load64(small + _XN_N), load64(small + _XN_E));
+        em, ee = _xr_mag_add(em, ee, load64(small + _XN_RM), load64(small + _XN_RE));
+        rm, re = _xr_mag_mul(rm, re + 2, em, ee);
+        r = _xr_widen(c, r, rm, re);
+    }
+    if (tail == 0 && sign < 0) { return _xr_neg(c, r); }
+    return r;
+}
+
+# S(z) = sum (2z)^k/(2k + 1)!!, for z >= 0 (DLMF 7.6.2). Each term is the one
+# before times 2z/(2k + 1), cut by at most 3 units, and since those factors fall,
+# what is cut from one term costs all the later ones no more than S(z) times it:
+# after K terms, which end when one is less than a unit, the sum is within
+# 3*K*S(z) units. The slope of S is below S, and S(z) <= e^z.
+fn _xr_erf_series(c, z) {
+    var b = _xr_ball_of(c, _xr_scale(c, z, 1));
+    if (b == 0) { return 0; }
+    var rm = load64(b + _XN_RM);
+    var re = load64(b + _XN_RE);
+    if (rm != 0 && re + 30 > 0) { return _xr_need(c); }
+    var l = _xr_limbs_for(c);
+    # 2z with only as many limbs after the point as it has bits there
+    var at = l;
+    var e = load64(b + _XN_E);
+    if (e >= 0) { at = 0; }
+    elif (0 - e < _XR_W * l) { at = (0 - e + _XR_W - 1) / _XR_W; }
+    var zn = _xr_nat_move(c, load64(b + _XN_N), e + _XR_W * at);
+    if (zn == 0) { return 0; }
+    var m = load64(zn);
+    var room = l + (_xr_centre(c, b) + 1) * 3 / (4 * _XR_W) + 2;       # e^z = 2^(0.7214*2z)
+    var sum = _xr_fix_room(c, room, l, 1);
+    var p = _xr_fix_room(c, room + m + 2, l, 1);
+    var q = _xr_fix_room(c, room + m + 2, l, 0);
+    if (sum == 0 || p == 0 || q == 0) { return 0; }
+    p = p + 8;
+    q = q + 8;
+    var n = l + 1;
+    var k = 1;
+    while (n > 0 && load64(c + _XC_CODE) == 0) {
+        _xr_charge(c, n * m + 40 * n);            # m may be 1, and the rest is most of it
+        n = _xr_fix_mul(q, p, n, zn + 8, m, at);
+        n = _xr_fix_div(q, q, n, 2 * k + 1);
+        _xr_fix_add(sum, room, q, n, 1);
+        var x = p;
+        p = q;
+        q = x;
+        k = k + 1;
+    }
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    sum = _xr_nat_trim(sum, room);
+    var um, ue = _xr_mag(4 * k + 9, 0 - _XR_W * l);
+    rm, re = _xr_mag_add(rm, re, um, ue);
+    um, ue = _xr_mag_nat(sum, 0 - _XR_W * l);
+    rm, re = _xr_mag_mul(rm, re, um, ue);
+    return _xr_ball(c, 1, sum, 0 - _XR_W * l, rm, re);
+}
+
+# sqrt(pi*z)*e^z*erfc(sqrt z) = sum (-1)^k (2k - 1)!!/(2z)^k, for z > 0 with the
+# integer part `whole` (DLMF 7.12.1). It is the integral of e^(-t)/sqrt(1 + t/z)
+# over t >= 0, so what a sum leaves out is less than its next term, and its slope
+# in 1/(2z) is from -1 to 0. The terms fall up to the one for k = z, before which
+# it stops; each is cut by at most 2 units and takes on no more than the error of
+# the one before.
+fn _xr_erfc_series(c, z, whole) {
+    var w = _xr_ball_of(c, _xr_div(c, _xr_int(c, 1), _xr_scale(c, z, 1)));
+    if (w == 0) { return 0; }
+    var l = _xr_limbs_for(c);
+    var wn = _xr_nat_move(c, load64(w + _XN_N), load64(w + _XN_E) + _XR_W * l);
+    var sum = _xr_fix_new(c, l, 1);
+    var p = _xr_fix_new(c, l, 1);
+    var q = _xr_fix_new(c, l, 0);
+    if (wn == 0 || sum == 0 || p == 0 || q == 0) { return 0; }
+    p = p + 8;
+    q = q + 8;
+    var n = l + 1;
+    var k = 1;
+    var sign = 0 - 1;
+    while (n > 0 && k < whole && load64(c + _XC_CODE) == 0) {
+        n = _xr_fix_scale(p, n, 2 * k - 1);
+        _xr_charge(c, n * load64(wn) + 40 * n);
+        n = _xr_fix_mul(q, p, n, wn + 8, load64(wn), l);
+        _xr_fix_add(sum, l + 2, q, n, sign);
+        sign = 0 - sign;
+        var x = p;
+        p = q;
+        q = x;
+        k = k + 1;
+    }
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    var rm, re = _xr_mag(k * k + 2 * k + 9, 0 - _XR_W * l);
+    rm, re = _xr_mag_add(rm, re, load64(w + _XN_RM), load64(w + _XN_RE));
+    if (n > 0) {
+        # the next term is no larger than the last
+        var tm, te = _xr_mag(load64(p + 8 * (n - 1)) + 1, _XR_W * (n - 1 - l));
+        rm, re = _xr_mag_add(rm, re, tm, te);
+    }
+    return _xr_ball(c, 1, _xr_nat_trim(sum, l + 2), 0 - _XR_W * l, rm, re);
+}
+
+# Gamma(x), or ln |Gamma(x)| for log = 1, for an x that is no integer below 1. None
+# of the numbers on the way is noted as met.
+fn _xr_gamma(c, x, log) {
+    if (x == 0 || load64(c + _XC_CODE) != 0) { return 0; }
+    var top = load64(c + _XC_TOP);
+    var low = load64(c + _XC_LOW);
+    var r = 0;
+    if (load64(x + _XN_S) > 0) { r = _xr_gamma_over(c, x, log); }
+    else { r = _xr_gamma_under(c, x, log); }
+    # but for 1/x, as far as ln Gamma(x) is from x*(ln x - 1) + ln(2*pi/x)/2
+    if (log == 1 && 0 - _xr_top(x) < low) { low = 0 - _xr_top(x); }
+    return _xr_noted(c, r, top, low);
+}
+
+# The same for x < 0, by the reflection formula Gamma(x)*Gamma(1 - x) =
+# pi/sin(pi*x) (DLMF 5.5.3), which takes x to a number above 1. The sine's argument
+# is first brought to x less the integer n next to it, which loses nothing and
+# leaves the sign (-1)^n.
+fn _xr_gamma_under(c, x, log) {
+    if (log == 0 && _xr_top(x) > 41) {
+        # Gamma(1 - x) is past 2^(38*2^40), and x no nearer to an integer than
+        # 2^(-2^40), the least a number may be
+        if (_xr_past(x, 40) == 0) { return _xr_need(c); }
+        return _xr_speck(c);
+    }
+    # As in floor: with this many bits before the point the sine's argument is lost.
+    if (_xr_top(x) > 4 * _XR_CAP) { return _xr_need(c); }
+    var pi = _xr_pi(c);
+    var n = _xr_nearby(c, x);
+    var s = _xr_sin(c, _xr_mul(c, _xr_sub(c, x, n), pi), 0);
+    if (s == 0) { return 0; }
+    if (_xr_holds_zero(s) == 1) { return _xr_need(c); }
+    var sign = load64(s + _XN_S);
+    if (load64(n + _XN_S) != 0 && load64(n + _XN_E) == 0) { sign = 0 - sign; }          # n is odd
+    s = _xr_abs(c, s);
+    var y = _xr_sub(c, _xr_int(c, 1), x);
+    var g = _xr_gamma_over(c, y, log);
+    var r = 0;
+    if (load64(c + _XC_CODE) == _XR_HUGE) {
+        if (log == 1) {
+            store64(c + _XC_HUGE, 0 - 1);
+            return 0;
+        }
+        # Next to a pole 1/s is large as well, so Gamma(x) need not be next to nothing.
+        store64(c + _XC_CODE, 0);
+        r = _xr_exp(c, _xr_sub(c, _xr_ln_ratio(c, pi, s), _xr_gamma_over(c, y, 1)));
+    } elif (log == 1) {
+        return _xr_sub(c, _xr_ln_ratio(c, pi, s), g);
+    } else {
+        r = _xr_div(c, pi, _xr_mul(c, s, g));
+    }
+    if (sign > 0) { return r; }
+    if (load64(c + _XC_CODE) == _XR_HUGE) { store64(c + _XC_HUGE, 0 - 1); }
+    return _xr_neg(c, r);
+}
+
+# ln(a/b) for a, b > 0. For a b so small that a/b may be too large to follow, it is
+# the difference of their logarithms.
+fn _xr_ln_ratio(c, a, b) {
+    if (a == 0 || b == 0) { return 0; }
+    if (_xr_holds_zero(b) == 1) { return _xr_need(c); }
+    if (_xr_top(b) < 0 - 4096) { return _xr_sub(c, _xr_ln(c, a), _xr_ln(c, b)); }
+    return _xr_ln(c, _xr_div(c, a, b));
+}
+
+# Gamma(x), or its logarithm, for x > 0, by Stirling's series at an X that is
+# large beside the bits wanted (DLMF 5.11.1):
+#   ln Gamma(X) = X*(ln X - 1) + ln(2*pi/X)/2 + _xr_stirling(1/X)
+# X is x, or x + 1 + n past the least the series takes, and Gamma(x) then
+# Gamma(X)/q with q = x*(x + 1)*...*(x + n).
+fn _xr_gamma_over(c, x, log) {
+    if (x == 0 || load64(c + _XC_CODE) != 0) { return 0; }
+    var prec = load64(c + _XC_PREC);
+    var most = _xr_bitlen(prec / 4 + 16);
+    if (log == 0 && _xr_top(x) > most) {
+        if (_xr_top(x) > 41) {
+            if (_xr_past(x, 40) == 0) { return _xr_need(c); }
+            return _xr_overflow(c, 1);
+        }
+        most = _xr_top(x);
+    }
+    # X*ln X < 2^most*most, and its error is absolute.
+    store64(c + _XC_PREC, prec + most + _xr_bitlen(most) + 8);
+    var r = _xr_gamma_at(c, x, log);
+    store64(c + _XC_PREC, prec);
+    return r;
+}
+
+fn _xr_gamma_at(c, x, log) {
+    var table = _xr_stirling_table(c);
+    if (table == 0) { return 0; }
+    var least = load64(table + 8);                # of X
+    var one = _xr_int(c, 1);
+    var big = x;                                  # X
+    var q = one;
+    var whole = least + 1;
+    if (_xr_top(x) <= 40) { whole = _xr_centre(c, x); }
+    # X may not reach below `least`, which half a unit either way does not.
+    if (load64(x + _XN_RM) != 0 && load64(x + _XN_RE) + 31 > 0) {
+        if (_xr_past(x, _xr_bitlen(least)) == 0) { return _xr_need(c); }
+    }
+    if (whole <= least) {
+        var n = least - whole;
+        n = n + (n & 1) + 2;
+        var next = _xr_add(c, x, one);
+        q = _xr_mul(c, x, _xr_rising(c, next, n));
+        big = _xr_add(c, next, _xr_int(c, n));
+    }
+    var ln = _xr_ln(c, big);
+    var sum = _xr_add(c, _xr_mul(c, big, _xr_sub(c, ln, one)), _xr_stirling(c, table, _xr_div(c, one, big)));
+    var twice = _xr_scale(c, _xr_pi(c), 1);
+    var rest = _xr_div(c, twice, big);
+    if (rest == 0) { return 0; }
+    if (log == 1) { return _xr_add(c, sum, _xr_ln_ratio(c, _xr_sqrt(c, rest), q)); }
+    if (_xr_top(big) > 30) {
+        # q is 1, and e^sum may be past 2^(2^40) where Gamma is not
+        return _xr_exp(c, _xr_add(c, sum, _xr_scale(c, _xr_ln(c, rest), 0 - 1)));
+    }
+    return _xr_div(c, _xr_mul(c, _xr_exp(c, sum), _xr_sqrt(c, rest)), q);
+}
+
+# n!, for 0 <= n < 2^28.
+fn _xr_factorial(c, n) {
+    var r = _xr_nat_of(c, 1);
+    while (n > 1) {
+        r = _xr_nat_muladd(c, r, n, 0);
+        n = n - 1;
+    }
+    return _xr_rat(c, 1, r, 0, 0);
+}
+
+# x*(x + 1)*...*(x + n - 1) for x >= 1 or so and an even n > 0. The factors j and
+# n - 1 - j from the ends make y + j*(n - 1 - j) with y = x*(x + n - 1), so there
+# are n/2 of them, no less than y, and each differs from the one before by a small
+# integer. The product is cut to 32 bits more than c.prec at each step.
+fn _xr_rising(c, x, n) {
+    var y = _xr_ball_of(c, _xr_mul(c, x, _xr_add(c, x, _xr_int(c, n - 1))));
+    if (y == 0) { return 0; }
+    var want = load64(c + _XC_PREC) + 32;
+    var ye = load64(y + _XN_E);
+    var yn = load64(y + _XN_N);
+    if (ye > 0) {
+        yn = _xr_nat_shl(c, yn, ye);
+        ye = 0;
+    }
+    if (yn == 0) { return 0; }
+    # f = y + j*(n - 1 - j), its point after the limb `at` and `by` bits.
+    var at = (0 - ye) / _XR_W;
+    var by = (0 - ye) % _XR_W;
+    var room = load64(yn) + 1;
+    if (room < at + 4) { room = at + 4; }
+    var f = _xr_fix_room(c, room, 0, 0);
+    if (f == 0) { return 0; }
+    memcpy(f + 8, yn + 8, 8 * load64(yn));
+    var step: i64[2];
+    var p = yn;
+    var pe = ye;
+    var j = 1;
+    while (j < n / 2) {
+        var d = (n - 2 * j) << by;
+        step[0] = d & _XR_MASK;
+        step[1] = d >> 28;
+        _xr_fix_add(f + 8 * at, room - at, &step, 2, 1);
+        p = _xr_nat_mul(c, p, _xr_nat_trim(f, room));
+        if (p == 0) { return 0; }
+        var over = _xr_nat_bits(p) - want;
+        if (over > 0) { p = _xr_nat_shr(c, p, over); }
+        else { over = 0; }
+        if (p == 0) { return 0; }
+        pe = pe + ye + over;
+        j = j + 1;
+    }
+    # Each factor is within ry/y of itself, and each cut within 2^(1 - want).
+    var lm, le = _xr_mag_nat_low(yn, ye);
+    lm, le = _xr_mag_less(lm, le, load64(y + _XN_RM), load64(y + _XN_RE));
+    if (lm == 0) { return _xr_need(c); }
+    var rm, re = _xr_mag_div(load64(y + _XN_RM), load64(y + _XN_RE), lm, le);
+    var um, ue = _xr_mag(1, 1 - want);
+    rm, re = _xr_mag_add(rm, re, um, ue);
+    um, ue = _xr_mag(n, 0);                       # n/2 of both, and twice that for their products
+    rm, re = _xr_mag_mul(rm, re, um, ue);
+    if (re + 30 > 0) { return _xr_need(c); }
+    um, ue = _xr_mag_nat(p, pe);
+    rm, re = _xr_mag_mul(rm, re, um, ue);
+    return _xr_ball(c, 1, p, pe, rm, re);
+}
+
+# sum (-1)^(k-1)*C(k)*v^(2k-1) for k from 1 to the table's n, with v = 1/X and C(k)
+# = |B(2k)|/(2k*(2k - 1)): what it leaves out is less than the next term (DLMF
+# 5.11(ii)), and that less than v units. By Horner's rule in u = v^2, every step in
+# the units of its own coefficient: a term further in matters less, and has
+# fewer. A step cuts at most 3 of them, and a fourth is for the term left out. u is
+# cut to the limbs of c.prec, fewer than the table's; the slope in u is below 1, for
+# C(2) is 1/360, and each term less than half the one before.
+fn _xr_stirling(c, table, v) {
+    var u = _xr_ball_of(c, _xr_mul(c, v, v));
+    if (u == 0) { return 0; }
+    var l = _xr_limbs_for(c);
+    var un = _xr_nat_move(c, load64(u + _XN_N), load64(u + _XN_E) + _XR_W * l);
+    var k = load64(table);
+    var room = load64(table + 16) + l + 4;
+    var a = _xr_words(c, room);
+    var b = _xr_words(c, room);
+    if (un == 0 || a == 0 || b == 0) { return 0; }
+    var zm, ze = _xr_mag_nat(load64(u + _XN_N), load64(u + _XN_E));
+    zm, ze = _xr_mag_add(zm, ze, load64(u + _XN_RM), load64(u + _XN_RE));
+    var rm = 0;
+    var re = 0;
+    var n = 0;                                    # the limbs at a, `at` of them after the point
+    var at = 0;
+    while (k > 0) {
+        var row = table + 8 + 16 * k;
+        var to = load64(row);
+        var ck = load64(row + 8);
+        var m = 0;
+        if (n > 0) {
+            _xr_charge(c, n * load64(un) + 8 * n);
+            m = _xr_fix_mul(b, a, n, un + 8, load64(un), at + l - to);
+        }
+        n = load64(ck);
+        memcpy(a, ck + 8, 8 * n);
+        n = _xr_fix_trim(a, _xr_limbs_sub(a, n, b, m));
+        at = to;
+        rm, re = _xr_mag_mul(rm, re, zm, ze);
+        var um, ue = _xr_mag(4, 0 - _XR_W * at);
+        rm, re = _xr_mag_add(rm, re, um, ue);
+        k = k - 1;
+    }
+    rm, re = _xr_mag_add(rm, re, load64(u + _XN_RM), load64(u + _XN_RE));
+    var cm, ce = _xr_mag(1, 0 - _XR_W * l);
+    rm, re = _xr_mag_add(rm, re, cm, ce);
+    var sum = _xr_nat(c, n);
+    if (sum == 0) { return 0; }
+    memcpy(sum + 8, a, 8 * n);
+    return _xr_mul(c, v, _xr_ball(c, 1, _xr_nat_trim(sum, n), 0 - _XR_W * at, rm, re));
+}
+
+# The coefficients of _xr_stirling at c's rung of the ladder: how many there are,
+# the least X they are for, the limbs of the longest; then for each C(k) how many
+# of its limbs are after the point, and the natural they make. The table is made
+# once a rung and evaluator.
+fn _xr_stirling_table(c) {
+    if (load64(c + _XC_CODE) != 0) { return 0; }
+    var prec = load64(c + _XC_PREC);
+    var k, bits = _xr_level(prec);
+    var slot = c + _XC_STIRLING + 8 * k;
+    if (load64(slot) == 0) {
+        # As for _xr_constant, its work is not charged: at the last rung that is 0.2 s
+        # or so, once an evaluator.
+        var work = load64(c + _XC_WORK);
+        store64(c + _XC_WORK, 0);
+        store64(c + _XC_PREC, bits);
+        var made = _xr_stirling_new(c, bits);
+        store64(c + _XC_PREC, prec);
+        store64(c + _XC_WORK, work);
+        store64(slot, made);
+    }
+    return load64(slot);
+}
+
+# C(k) = T(k)/((2k - 1)*4^k*(4^k - 1)) with the tangent numbers T(k), all of them
+# integers (DLMF 24.15.4).
+fn _xr_stirling_new(c, bits) {
+    var l = _xr_limbs_for(c);
+    var least = bits / 4 + 2;
+    var most = _XR_W * l / 8 + 8;                 # more than are needed
+    var tangents = _xr_tangents(c, most);
+    # floor(16*log2 least)
+    var power = _xr_nat_pow(c, _xr_nat_of(c, least), 16);
+    if (tangents == 0 || power == 0) { return 0; }
+    var log = _xr_nat_bits(power) - 1;
+    # The first term below v units is left out: C(k) < 2^top.
+    var n = 0;
+    var top = 0;
+    loop {
+        n = n + 1;
+        top = _xr_nat_bits(load64(tangents + 8 * n)) - _xr_bitlen(2 * n - 1) + 2 - 4 * n;
+        if (top - 2 * (n - 1) * log / 16 < 0 - _XR_W * l) { break; }
+        if (n == most) { return _xr_need(c); }    # which does not happen
+    }
+    n = n - 1;
+    var table = arena_alloc(load64(c + _XC_HOLD), 24 + 16 * n);
+    if (table == 0) {
+        store64(c + _XC_CODE, _XR_NOMEM);
+        return 0;
+    }
+    store64(table, n);
+    store64(table + 8, least);
+    var longest = 0;
+    var k = 1;
+    while (k <= n) {
+        # C(k) counts u^(k - 1) times, so it needs that many fewer limbs.
+        var at = l - 2 * (k - 1) * log / (16 * _XR_W);
+        if (at < 0) { at = 0; }
+        var four = _xr_nat_shl(c, _xr_nat_of(c, 1), 2 * k);
+        var d = _xr_nat_muladd(c, _xr_nat_sub(c, four, _xr_nat_of(c, 1)), 2 * k - 1, 0);
+        var q = _xr_nat_div(c, _xr_nat_move(c, load64(tangents + 8 * k), _XR_W * at - 2 * k), d, 0);
+        if (q == 0) { return 0; }
+        var held = arena_alloc(load64(c + _XC_HOLD), 8 * load64(q) + 8);
+        if (held == 0) {
+            store64(c + _XC_CODE, _XR_NOMEM);
+            return 0;
+        }
+        memcpy(held, q, 8 * load64(q) + 8);
+        if (load64(q) > longest) { longest = load64(q); }
+        store64(table + 8 + 16 * k, at);
+        store64(table + 16 + 16 * k, held);
+        k = k + 1;
+    }
+    store64(table + 16, longest);
+    return table;
+}
+
+# The tangent numbers T(1) = 1, T(2) = 2, T(3) = 16, ... T(n), as naturals at the
+# words 1 to n of the result: tan x = sum T(k)*x^(2k-1)/(2k - 1)!. In place, by
+# additions and products with small numbers (Brent and Harvey 2011, algorithm
+# TangentNumbers).
+fn _xr_tangents(c, n) {
+    var t = _xr_words(c, n + 1);
+    if (t == 0) { return 0; }
+    var k = 1;
+    while (k <= n) {
+        # T(k) < (2k)^(2k)
+        var a = _xr_fix_room(c, 2 * k * _xr_bitlen(2 * k) / _XR_W + 2, 0, 0);
+        if (a == 0) { return 0; }
+        if (k == 1) {
+            store64(a, 1);
+            store64(a + 8, 1);
+        } else {
+            _xr_nat_mix(a, load64(t + 8 * k - 8), k - 1, 0);
+        }
+        store64(t + 8 * k, a);
+        k = k + 1;
+    }
+    k = 2;
+    while (k <= n) {
+        var j = k;
+        while (j <= n) {
+            _xr_nat_mix(load64(t + 8 * j), load64(t + 8 * j - 8), j - k, j - k + 2);
+            j = j + 1;
+        }
+        k = k + 1;
+    }
+    return t;
+}
+
+# a = x*b + y*a in place, for x and y below 2^27, where a has the limbs for it and
+# those past its own are 0.
+fn _xr_nat_mix(a, b, x, y) {
+    var n = load64(a);
+    var m = load64(b);
+    var p = a + 8;
+    var q = b + 8;
+    var carry = 0;
+    var both = p + 8 * _xr_min(n, m);
+    while (p < both) {
+        carry = carry + y * load64(p) + x * load64(q);
+        store64(p, carry & _XR_MASK);
+        carry = carry >> 28;
+        p = p + 8;
+        q = q + 8;
+    }
+    var end = a + 8 + 8 * n;
+    while (p < end) {
+        carry = carry + y * load64(p);
+        store64(p, carry & _XR_MASK);
+        carry = carry >> 28;
+        p = p + 8;
+    }
+    end = b + 8 + 8 * m;
+    while (q < end) {
+        carry = carry + x * load64(q);
+        store64(p, carry & _XR_MASK);
+        carry = carry >> 28;
+        p = p + 8;
+        q = q + 8;
+    }
+    while (carry != 0) {
+        store64(p, carry & _XR_MASK);
+        carry = carry >> 28;
+        p = p + 8;
+    }
+    _xr_nat_trim(a, (p - a) / 8 - 1);
+    return 0;
 }
 
 # x^k for a rational x that is not 0 and an integer k >= 0, exactly while the result stays

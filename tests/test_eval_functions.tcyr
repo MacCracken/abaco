@@ -1,0 +1,807 @@
+# abaco evaluator function tests: the functions of 2.10.0, in both evaluators
+#
+# Expected values were worked out with Python integers and mpmath at 400 bits or
+# more; none came from this code. A row that compares bits is a correctly rounded
+# result, so it holds on every target.
+
+include "lib/syscalls.cyr"
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/tagged.cyr"
+include "lib/hashmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/assert.cyr"
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+include "src/eval.cyr"
+
+# Evaluator_eval's answer.
+fn plain(e, text, want) {
+    var got = Evaluator_eval(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_NONE, text);
+    assert_eq(got, want, text);
+    return 0;
+}
+
+# Evaluator_eval_exact's answer.
+fn exactly(e, text, want) {
+    var got = Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_NONE, text);
+    assert_eq(got, want, text);
+    return 0;
+}
+
+fn both(e, text, want) {
+    plain(e, text, want);
+    exactly(e, text, want);
+    return 0;
+}
+
+# Both evaluators refuse the text with `code`, at the same byte.
+fn refused(e, text, code, at) {
+    Evaluator_eval(e, text);
+    assert_eq(eval_err(e), code, text);
+    assert_eq(eval_err_at(e), at, text);
+    Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), code, text);
+    assert_eq(eval_err_at(e), at, text);
+    return 0;
+}
+
+# The exact evaluator has no answer: it says so instead of giving a wrong one.
+fn undecided(e, text) {
+    Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_UNDECIDED, text);
+    return 0;
+}
+
+fn exactly_refused(e, text, code) {
+    Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), code, text);
+    return 0;
+}
+
+# x is an f64 and stands for that f64: the one next to 0.1, not 0.1.
+fn evaluator() {
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "x", f64_div(f64_from(1), f64_from(10)));
+    Evaluator_set_variable(e, "y", f64_neg(f64_from(3)));
+    Evaluator_set_variable(e, "inf", 0x7FF0000000000000);
+    Evaluator_set_variable(e, "nan", 0x7FF8000000000000);
+    return e;
+}
+
+# min and max of any number of arguments from two on. One is still no call of
+# theirs, so a call being typed is backed off by Evaluator_eval_partial.
+fn test_extremes() {
+    var e = evaluator();
+    both(e, "min(1,2,3)", f64_from(1));
+    both(e, "max(1,2,3)", f64_from(3));
+    both(e, "min(3,1,2)", f64_from(1));
+    both(e, "max(3,1,2)", f64_from(3));
+    both(e, "max(2,3,1,x,y)", f64_from(3));
+    both(e, "min(2,3,1,x,y)", 0xC008000000000000);
+    both(e, "max(0-5,0-7,0-6)", f64_from(0 - 5));
+    # Thirty-two arguments are the most a call takes.
+    both(e, "max(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,"
+        + "29,30,31,99)", f64_from(99));
+    refused(e, "max(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33)",
+        ABACO_ERR_ARITY, 0);
+    refused(e, "max(7)", ABACO_ERR_ARITY, 0);
+    refused(e, "1+min()", ABACO_ERR_ARITY, 2);
+    # NaN wherever it stands, and an infinity by its sign.
+    both(e, "min(nan,1,2)", 0x7FF8000000000000);
+    both(e, "min(1,nan,2)", 0x7FF8000000000000);
+    both(e, "max(1,2,nan)", 0x7FF8000000000000);
+    both(e, "max(inf,nan,2)", 0x7FF8000000000000);
+    both(e, "max(1,inf,2)", 0x7FF0000000000000);
+    both(e, "min(1,inf,x)", 0x3FB999999999999A);
+    both(e, "max(0-inf,x,y,0-inf)", 0x3FB999999999999A);
+    both(e, "min(inf,inf,0-inf)", 0xFFF0000000000000);
+    # The exact evaluator compares the numbers themselves.
+    exactly(e, "max(0.1+0.2,0.3,0.25)-0.3", 0);
+    exactly(e, "min(pi,22/7,355/113)-pi", 0);
+    exactly(e, "max(1,1+1e-30,1-1e-30)-1", 0x39B4484BFEEBC2A0);
+    return 0;
+}
+
+fn test_gcd_lcm() {
+    var e = evaluator();
+    both(e, "gcd(12,18,27)", f64_from(3));
+    both(e, "gcd(1,2,3)", f64_from(1));
+    both(e, "gcd(0,0,0)", 0);
+    both(e, "gcd(0,12,0,18)", f64_from(6));
+    both(e, "gcd(0-12,18,0-30)", f64_from(6));
+    both(e, "lcm(4,6,10)", f64_from(60));
+    both(e, "lcm(0-4,6,0-10)", f64_from(60));
+    both(e, "lcm(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20)", f64_from(232792560));
+    # Past i64, but for a 0 anywhere among them.
+    refused(e, "lcm(2^62,3,5)", ABACO_ERR_MATH, 0);
+    refused(e, "1+lcm(5,2^62,3)", ABACO_ERR_MATH, 2);
+    both(e, "lcm(2^62,3,0)", 0);
+    both(e, "lcm(0,2^62,3)", 0);
+    refused(e, "gcd(12,18,2.5)", ABACO_ERR_MATH, 0);
+    refused(e, "lcm(0,2.5,3)", ABACO_ERR_MATH, 0);
+    refused(e, "gcd(12,18,inf)", ABACO_ERR_MATH, 0);
+    refused(e, "gcd(5)", ABACO_ERR_ARITY, 0);
+    # What an f64 cannot hold: 2^62 + 1 is no multiple of 2.
+    exactly(e, "gcd(2^62+1,2^62+1,5)", f64_from(5));
+    # 32 arguments, the most a call has
+    var many = "gcd(6,12,18,24,30,36,42,48,54,60,66,72,78,84,90,96,102,"
+        + "108,114,120,126,132,138,144,150,156,162,168,174,180,186,192)";
+    both(e, many, f64_from(6));
+    return 0;
+}
+
+# mod(a, b) is the `%` of the parser: floored, with b's sign, and exact.
+fn test_mod() {
+    var e = evaluator();
+    both(e, "mod(7,3)", f64_from(1));
+    both(e, "mod(7,0-3)", f64_from(0 - 2));
+    both(e, "mod(0-7,3)", f64_from(2));
+    both(e, "mod(0-7,0-3)", f64_from(0 - 1));
+    both(e, "mod(5.5,2)", 0x3FF8000000000000);
+    both(e, "mod(6,3)", 0);
+    both(e, "mod(1e300,7)", f64_from(1));
+    both(e, "mod(3,inf)", f64_from(3));
+    both(e, "mod(0-3,inf)", 0x7FF0000000000000);
+    both(e, "mod(3,0-inf)", 0xFFF0000000000000);
+    both(e, "mod(inf,3)", 0x7FF8000000000000);
+    both(e, "mod(nan,3)", 0x7FF8000000000000);
+    both(e, "mod(3,nan)", 0x7FF8000000000000);
+    plain(e, "mod(1,0.1)", 0x3FB9999999999996);
+    exactly(e, "mod(1,0.1)", 0);
+    refused(e, "mod(5,0)", ABACO_ERR_DIV_ZERO, 0);
+    refused(e, "1+mod(inf,0)", ABACO_ERR_DIV_ZERO, 2);
+    refused(e, "mod(5)", ABACO_ERR_ARITY, 0);
+    refused(e, "mod(5,2,1)", ABACO_ERR_ARITY, 0);
+    return 0;
+}
+
+fn test_perm() {
+    var e = evaluator();
+    both(e, "perm(5,2)", f64_from(20));
+    both(e, "perm(5,0)", f64_from(1));
+    both(e, "perm(0,0)", f64_from(1));
+    both(e, "perm(3,5)", 0);
+    both(e, "perm(52,5)", f64_from(311875200));
+    both(e, "perm(20,20)", 0x43C0E1B3BE415A00);                              # 20!
+    refused(e, "perm(21,21)", ABACO_ERR_MATH, 0);
+    refused(e, "perm(0-1,0)", ABACO_ERR_MATH, 0);
+    refused(e, "perm(5,0-1)", ABACO_ERR_MATH, 0);
+    refused(e, "perm(5.5,2)", ABACO_ERR_MATH, 0);
+    refused(e, "perm(nan,2)", ABACO_ERR_MATH, 0);
+    refused(e, "perm(5)", ABACO_ERR_ARITY, 0);
+    refused(e, "perm(5,2,1)", ABACO_ERR_ARITY, 0);
+    return 0;
+}
+
+fn test_clamp() {
+    var e = evaluator();
+    both(e, "clamp(5,1,3)", f64_from(3));
+    both(e, "clamp(0-5,1,3)", f64_from(1));
+    both(e, "clamp(2,1,3)", f64_from(2));
+    both(e, "clamp(x,x,x)", 0x3FB999999999999A);
+    both(e, "clamp(inf,1,3)", f64_from(3));
+    both(e, "clamp(0-inf,1,3)", f64_from(1));
+    both(e, "clamp(5,0-inf,3)", f64_from(3));
+    both(e, "clamp(5,1,inf)", f64_from(5));
+    both(e, "clamp(1,0-inf,inf)", f64_from(1));
+    both(e, "clamp(1,inf,inf)", 0x7FF0000000000000);
+    both(e, "clamp(nan,1,3)", 0x7FF8000000000000);
+    both(e, "clamp(1,nan,3)", 0x7FF8000000000000);
+    both(e, "clamp(1,2,nan)", 0x7FF8000000000000);
+    # Bounds out of order hold nothing, whatever is to go between them.
+    refused(e, "clamp(2,3,1)", ABACO_ERR_MATH, 0);
+    refused(e, "clamp(nan,3,1)", ABACO_ERR_MATH, 0);
+    refused(e, "clamp(inf,3,1)", ABACO_ERR_MATH, 0);
+    refused(e, "2*clamp(2,inf,1)", ABACO_ERR_MATH, 2);
+    refused(e, "clamp(2,1,0-inf)", ABACO_ERR_MATH, 0);
+    refused(e, "clamp(1,2)", ABACO_ERR_ARITY, 0);
+    exactly(e, "clamp(0.1+0.2,0,0.3)-0.3", 0);
+    exactly(e, "clamp(2,pi,4*atan(1))-pi", 0);
+    refused(e, "clamp(5,1,3,2)", ABACO_ERR_ARITY, 0);
+    return 0;
+}
+
+# The cube root keeps x's sign, and is exact where x is the cube of a fraction.
+fn test_cbrt() {
+    var e = evaluator();
+    both(e, "cbrt(27)", f64_from(3));
+    both(e, "cbrt(0-27)", f64_from(0 - 3));
+    both(e, "cbrt(0)", 0);
+    both(e, "cbrt(1000)", f64_from(10));
+    both(e, "cbrt(2)", 0x3FF428A2F98D728B);
+    both(e, "cbrt(0-10)", 0xC0013C484138704F);
+    both(e, "cbrt(x)", 0x3FDDB4C7760BCFF3);
+    both(e, "cbrt(8/27)", 0x3FE5555555555555);
+    both(e, "cbrt(inf)", 0x7FF0000000000000);
+    both(e, "cbrt(0-inf)", 0xFFF0000000000000);
+    both(e, "cbrt(nan)", 0x7FF8000000000000);
+    plain(e, "cbrt(0.1)", 0x3FDDB4C7760BCFF3);
+    exactly(e, "cbrt(0.1)", 0x3FDDB4C7760BCFF2);
+    exactly(e, "cbrt(0.001)-0.1", 0);
+    exactly(e, "cbrt(1e-400)", 0x2440DE51982E77CB);
+    exactly(e, "cbrt(12345678901234567890^3)-12345678901234567890", 0);
+    exactly(e, "floor(cbrt(12345678901234567890^3-1))-12345678901234567890", f64_from(0 - 1));
+    exactly(e, "cbrt(pi^3)-pi", 0);
+    exactly(e, "cbrt(sin(pi))", 0);
+    exactly(e, "cbrt(0-pi^3)+pi", 0);
+    # Too small to follow, but known to be small.
+    exactly(e, "1+cbrt(2^-1099511627776/4)", f64_from(1));
+    refused(e, "cbrt()", ABACO_ERR_ARITY, 0);
+    refused(e, "cbrt(1,2)", ABACO_ERR_ARITY, 0);
+    # sqrt(2)^2 - 2 is 0, but known only to within a radius, which has to come through.
+    exactly(e, "sign(cbrt(1e20*(sqrt(2)^2-2)+20)-cbrt(20))", 0);
+    exactly(e, "1+cbrt(sqrt(2)^2-2+1e-45)", 0x3FF0000000000005);
+    exactly(e, "1+cbrt(1e-5*(sqrt(2)^2-2)+1e-45)", 0x3FF0000000000005);
+    return 0;
+}
+
+fn test_hypot() {
+    var e = evaluator();
+    both(e, "hypot(3,4)", f64_from(5));
+    both(e, "hypot(0-3,4)", f64_from(5));
+    both(e, "hypot(5,0-12)", f64_from(13));
+    both(e, "hypot(0,0-7)", f64_from(7));
+    both(e, "hypot(0,0)", 0);
+    both(e, "hypot(1,1)", 0x3FF6A09E667F3BCD);
+    both(e, "hypot(x,y)", 0x40080369921C2886);
+    # No square leaves the range.
+    both(e, "hypot(1e300,1e300)", 0x7E40E4D50F99B211);
+    both(e, "hypot(1e-320,2e-320)", 0x00000000000011AE);
+    both(e, "hypot(1,1e-300)", f64_from(1));
+    both(e, "hypot(1.7e308,1.7e308)", 0x7FF0000000000000);
+    # C's rule: an infinity outweighs a NaN.
+    both(e, "hypot(inf,nan)", 0x7FF0000000000000);
+    both(e, "hypot(3,0-inf)", 0x7FF0000000000000);
+    both(e, "hypot(nan,3)", 0x7FF8000000000000);
+    exactly(e, "hypot(0.3,0.4)-0.5", 0);
+    exactly(e, "hypot(3e1000,4e1000)/1e1000", f64_from(5));
+    exactly(e, "hypot(sin(1),cos(1))-1", 0);
+    exactly(e, "hypot(sin(pi),0-3)", f64_from(3));
+    exactly(e, "hypot(3,sin(pi))", f64_from(3));
+    exactly(e, "hypot(sin(pi),tan(pi))", 0);
+    refused(e, "hypot(3)", ABACO_ERR_ARITY, 0);
+    refused(e, "hypot(3,4,5)", ABACO_ERR_ARITY, 0);
+    exactly(e, "1+1e45*hypot(sqrt(2)^2-2+1e-45,sqrt(3)^2-3)", f64_from(2));
+    exactly(e, "sign(hypot(1e20*(sqrt(2)^2-2)+3,4)-5)", 0);
+    return 0;
+}
+
+# a + t*(b - a), rounded once: three roundings give 0.7 one ulp off at t = 1.
+fn test_lerp() {
+    var e = evaluator();
+    both(e, "lerp(1,3,0.5)", f64_from(2));
+    both(e, "lerp(1,3,2)", f64_from(5));
+    both(e, "lerp(3,3,7)", f64_from(3));
+    both(e, "lerp(0.1,0.7,0)", 0x3FB999999999999A);
+    both(e, "lerp(0.1,0.7,1)", 0x3FE6666666666666);
+    plain(e, "lerp(0.1,0.7,0.3)", 0x3FD1EB851EB851EB);
+    exactly(e, "lerp(0.1,0.7,0.3)", 0x3FD1EB851EB851EC);
+    # b - a and the products need not fit.
+    both(e, "lerp(1e308,0-1e308,0.25)", 0x7FD1CCF385EBC8A0);
+    both(e, "lerp(1e308,0-1e308,0.5)", 0);
+    both(e, "lerp(15,1.7976931348623157e308,0)", f64_from(15));
+    both(e, "lerp(1.7976931348623157e308,15,0)", 0x7FEFFFFFFFFFFFFF);
+    both(e, "lerp(1,1e-300,0.5)", 0x3FE0000000000000);
+    both(e, "lerp(1e-200,3e-200,1e-150)", 0x16687E92154EF7AC);
+    both(e, "lerp(1,3,1e308)", 0x7FF0000000000000);
+    plain(e, "lerp(5e-324,0,0.25)", 1);
+    plain(e, "lerp(0,0-5e-324,0.75)", 0x8000000000000001);
+    plain(e, "lerp(0,0-5e-324,0.25)", 0x8000000000000000);
+    both(e, "lerp(1,inf,0.5)", 0x7FF0000000000000);
+    both(e, "lerp(1,inf,0)", 0x7FF8000000000000);
+    both(e, "lerp(inf,1,0.5)", 0x7FF8000000000000);
+    both(e, "lerp(3,1,inf)", 0xFFF0000000000000);
+    both(e, "lerp(nan,1,0.5)", 0x7FF8000000000000);
+    both(e, "lerp(1,nan,0.5)", 0x7FF8000000000000);
+    both(e, "lerp(1,2,nan)", 0x7FF8000000000000);
+    exactly(e, "lerp(pi,3*pi,0.5)-2*pi", 0);
+    refused(e, "lerp(1,2)", ABACO_ERR_ARITY, 0);
+    refused(e, "lerp(1,2,3,4)", ABACO_ERR_ARITY, 0);
+    plain(e, "lerp(1e200,1.5e200,2e108)", 0x7FE1CCF385EBC8A0);           # t*b is past every f64
+    exactly(e, "lerp(1e200,1.5e200,2e108)", 0x7FE1CCF385EBC8A0);
+    undecided(e, "lerp(0-2^(2^40-1),2^(2^40-1),0.5)");
+    return 0;
+}
+
+fn test_log_base() {
+    var e = evaluator();
+    both(e, "log(1000)", f64_from(3));
+    both(e, "log(8,2)", f64_from(3));
+    both(e, "log(1000,10)", f64_from(3));
+    both(e, "log(9,3)", f64_from(2));
+    both(e, "log(243,3)", f64_from(5));
+    both(e, "log(8,4)", 0x3FF8000000000000);
+    both(e, "log(9,27)", 0x3FE5555555555555);
+    both(e, "log(1,7)", 0);
+    both(e, "log(7,3)", 0x3FFC5703AF7E48A6);
+    both(e, "log(5,0.5)", 0xC002934F0979A371);
+    both(e, "log(3,2)", 0x3FF95C01A39FBD68);
+    both(e, "log(3,10)", 0x3FDE8927964FD5FD);
+    both(e, "log(x,7)", 0xBFF2EEC6624C67B5);
+    both(e, "log(2,1+2^(0-52))", 0x43262E42FEFA39F0);
+    plain(e, "log(5e-324,3)", 0xC0852CF2CD23CE57);
+    # No logarithm to a base that is negative, 0 or 1.
+    both(e, "log(5,1)", 0x7FF8000000000000);
+    both(e, "log(1,1)", 0x7FF8000000000000);
+    both(e, "log(5,0)", 0x7FF8000000000000);
+    both(e, "log(5,0-2)", 0x7FF8000000000000);
+    both(e, "log(0-1,3)", 0x7FF8000000000000);
+    both(e, "log(0-1,2)", 0x7FF8000000000000);
+    both(e, "log(0,3)", 0xFFF0000000000000);
+    both(e, "log(0,0.5)", 0x7FF0000000000000);
+    both(e, "log(0,2)", 0xFFF0000000000000);
+    both(e, "log(inf,3)", 0x7FF0000000000000);
+    both(e, "log(inf,0.5)", 0xFFF0000000000000);
+    both(e, "log(inf,1)", 0x7FF8000000000000);
+    both(e, "log(5,inf)", 0);
+    both(e, "log(0,inf)", 0x7FF8000000000000);
+    both(e, "log(inf,inf)", 0x7FF8000000000000);
+    both(e, "log(nan,3)", 0x7FF8000000000000);
+    both(e, "log(3,nan)", 0x7FF8000000000000);
+    exactly(e, "floor(log(243,3))", f64_from(5));
+    exactly(e, "floor(log(1/243,3))", f64_from(0 - 5));
+    exactly(e, "floor(log(0.09,0.3))", f64_from(2));
+    exactly(e, "floor(log(8,4)*2)", f64_from(3));
+    exactly(e, "log(e^3,e)", f64_from(3));
+    exactly(e, "log(7,3)*log(3,7)-1", 0);
+    exactly(e, "log(5,sqrt(2)^2-1)", 0x7FF8000000000000);
+    exactly(e, "log(5,sin(pi))", 0x7FF8000000000000);
+    refused(e, "log()", ABACO_ERR_ARITY, 0);
+    refused(e, "log(1,2,3)", ABACO_ERR_ARITY, 0);
+    refused(e, "ln(8,2)", ABACO_ERR_ARITY, 0);
+    # Powers of the base next to x that are not x: by the denominator, and by the
+    # length of the base's odd part.
+    exactly(e, "log(16/83,2/3)", 0x40103D99B97F1026);
+    exactly(e, "log(1/245,1/3)", 0x401407A3DC83198C);
+    exactly(e, "log(7,10*(1+2^28))", 0x3FB6F1EE127BE11A);
+    # and those too large to follow, or longer than any number of the expression
+    exactly(e, "log(2^(2^40-1)*(6/5),4)", 0x425FFFFFFFFFE86B);
+    exactly(e, "log(2^(2^40-1)*(6/5),1/4)", 0xC25FFFFFFFFFE86B);
+    exactly(e, "log(2^(2^40-1)*(6/5),1/2)", 0xC26FFFFFFFFFE86B);
+    exactly(e, "floor(2*log(3^1200,3^800))", f64_from(3));
+    exactly(e, "floor(2*log(11^(-600),11^400))", 0xC008000000000000);
+    exactly(e, "floor(log((2^2300*3)^3,2^2300*3))", f64_from(3));
+    return 0;
+}
+
+# The sample forms divide by n - 1, where stddev divides by n. One number has no
+# sample variance.
+fn test_spread() {
+    var e = evaluator();
+    both(e, "svar(1,2,3,4)", 0x3FFAAAAAAAAAAAAB);
+    both(e, "sstdev(1,2,3,4)", 0x3FF4A7E9CB8A3491);
+    both(e, "stddev(1,2,3,4)", 0x3FF1E3779B97F4A8);
+    both(e, "svar(2,4,4,4,5,5,7,9)", 0x4012492492492492);
+    both(e, "sstdev(2,4,4,4,5,5,7,9)", 0x40011ACEE560242A);
+    both(e, "stddev(2,4,4,4,5,5,7,9)", f64_from(2));
+    plain(e, "svar(1,1.1,1.3)", 0x3F97E4B17E4B17E6);
+    exactly(e, "svar(1,1.1,1.3)", 0x3F97E4B17E4B17E5);                       # 7/300
+    both(e, "svar(0.1,1.1,1.3,0-7)", 0x402F3B4E81B4E81B);
+    plain(e, "sstdev(0.1,1.1,1.3,0-7)", 0x400F9D0E4909384D);
+    exactly(e, "sstdev(0.1,1.1,1.3,0-7)", 0x400F9D0E4909384C);
+    both(e, "svar(5,5)", 0);
+    both(e, "sstdev(x,x,x)", 0);
+    both(e, "svar(0-3,y)", 0);
+    # The squares need not fit where the root does.
+    both(e, "svar(1e200,0-1e200)", 0x7FF0000000000000);
+    both(e, "sstdev(1e200,0-1e200)", 0x697D8F9811335B57);
+    both(e, "sstdev(1.7e308,0-1.7e308)", 0x7FF0000000000000);
+    both(e, "stddev(1.7e308,0-1.7e308)", 0x7FEE42D130773B76);
+    both(e, "svar(1e-160,0-1e-160)", 0x0000000000000FD0);
+    both(e, "svar(1e-170,3e-170)", 0);
+    both(e, "sstdev(1e-170,3e-170)", 0x1CAB538F66D7CBD3);
+    plain(e, "sstdev(5e-324,0)", 1);
+    plain(e, "stddev(5e-324,0)", 0);                                         # a tie, to even
+    plain(e, "svar(0-837649.1643549813,0-837649.1643459676)", 0x3DC655387A900000);
+    # Through 2.9.1 three roundings made this one 1 ulp off.
+    plain(e, "stddev(51.50000000000001,51.5,51.50000000000002,51.5,51.500000000000014)", 0x3D02A8B73E294FB5);
+    both(e, "svar(1,inf)", 0x7FF8000000000000);
+    both(e, "sstdev(1,nan,2)", 0x7FF8000000000000);
+    exactly(e, "sstdev(0.1,0.2,0.3)-0.1", 0);
+    exactly(e, "svar(pi,3*pi)-2*pi^2", 0);
+    exactly(e, "sstdev(pi,pi)", 0);
+    refused(e, "svar(1)", ABACO_ERR_ARITY, 0);
+    refused(e, "sstdev(1)", ABACO_ERR_ARITY, 0);
+    refused(e, "svar()", ABACO_ERR_ARITY, 0);
+    # an odd multiple of half a unit, and deviations of 54 bits: the tie goes to even
+    var tie = "svar(8033929271010423,8680868078016238,8823123004099584,8918585392653273,"
+        + "8212611609486460,8905544546497993,"
+        + "8691033902288342,8450279826423152,8632910945194675,0-7163845175326577,8541009077724490,8525865665732448,"
+        + "8559470501735577,8736491822842385,8767442963849783,8507455721651434,7991460918645388)";
+    both(e, tie, 0x466710555003CCBE);
+    plain(e, "svar(3.28e-154,1.51e-154)", 0x000B4394902D660F);           # rounded once, not twice
+    var many = "svar(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32)";
+    both(e, many, f64_from(88));
+    # a deviation too large to follow, on either side of the mean
+    exactly(e, "svar(0-1.75*2^(2^40-1),1.75*2^(2^40-1),1.75*2^(2^40-1))", 0x7FF0000000000000);
+    exactly(e, "sstdev(0-1.75*2^(2^40-1),1.75*2^(2^40-1),1.75*2^(2^40-1))", 0x7FF0000000000000);
+    exactly(e, "stddev(0-1.75*2^(2^40-1),1.75*2^(2^40-1),1.75*2^(2^40-1))", 0x7FF0000000000000);
+    exactly(e, "svar(1.75*2^(2^40-1),0-1.75*2^(2^40-1),0-1.75*2^(2^40-1))", 0x7FF0000000000000);
+    return 0;
+}
+
+fn test_erf() {
+    var e = evaluator();
+    both(e, "erf(0)", 0);
+    both(e, "erf(0.5)", 0x3FE0A7EF5C18EDD2);
+    both(e, "erf(1)", 0x3FEAF767A741088B);
+    both(e, "erf(0-1)", 0xBFEAF767A741088B);
+    both(e, "erf(2.5)", 0x3FEFFCAA8F4C9BEA);
+    both(e, "erf(5)", 0x3FEFFFFFFFFFC9E8);
+    both(e, "erf(5.9)", 0x3FEFFFFFFFFFFFFF);
+    both(e, "erf(5.8635847487551676)", 0x3FEFFFFFFFFFFFFF);
+    both(e, "erf(0-3.1)", 0xBFEFFFE7922CB8DB);
+    both(e, "erf(0.1)", 0x3FBCCA5EA24FB334);
+    both(e, "erf(1e-8)", 0x3E483B547FB79514);
+    both(e, "erf(1e-300)", 0x01A82E6D98711D3A);
+    both(e, "erf(5e-324)", 0x0000000000000001);
+    # What is left of 1 past 5.92 rounds away, but is there all the same.
+    both(e, "erf(6)", f64_from(1));
+    both(e, "erf(0-1e300)", f64_from(0 - 1));
+    both(e, "erf(inf)", f64_from(1));
+    both(e, "erf(0-inf)", f64_from(0 - 1));
+    both(e, "erf(nan)", 0x7FF8000000000000);
+    exactly(e, "floor(erf(30))", 0);
+    exactly(e, "erf(pi)", 0x3FEFFFED62A7BB7C);
+    exactly(e, "erf(sin(pi))", 0);
+    exactly(e, "erf(1)+erfc(1)-1", 0);
+    refused(e, "erf()", ABACO_ERR_ARITY, 0);
+    refused(e, "erf(1,2)", ABACO_ERR_ARITY, 0);
+    exactly(e, "sign(erf(1e20*(sqrt(2)^2-2)+1)-erf(1))", 0);
+    exactly(e, "1+1e45*erf(sqrt(2)^2-2+1e-45)", 0x400106EBA8214DB7);
+    undecided(e, "floor(erf(1e7))");                                     # 1 less than 2^(-10^14)
+    undecided(e, "floor(erf(1e13))");
+    return 0;
+}
+
+fn test_erfc() {
+    var e = evaluator();
+    both(e, "erfc(0)", f64_from(1));
+    both(e, "erfc(0.5)", 0x3FDEB02147CE245C);
+    both(e, "erfc(1)", 0x3FC4226162FBDDD5);
+    both(e, "erfc(0-1)", 0x3FFD7BB3D3A08445);
+    both(e, "erfc(2.5)", 0x3F3AAB859B20AC9E);
+    both(e, "erfc(5)", 0x3D7B0C1A759F7739);
+    plain(e, "erfc(9.9)", 0x36D6062E5C38FAF8);
+    exactly(e, "erfc(9.9)", 0x36D6062E5C38FB24);
+    both(e, "erfc(10)", 0x36A7D8A7F2A8A2D0);
+    plain(e, "erfc(10.1)", 0x36794F790715B0A8);
+    exactly(e, "erfc(10.1)", 0x36794F790715B075);
+    both(e, "erfc(20)", 0x1B8B54F244DF93DF);
+    both(e, "erfc(26.5)", 0x0043DF6725A60CF5);
+    both(e, "erfc(27.226)", 0x0000000000000001);
+    both(e, "erfc(0-0.3)", 0x3FF5420E22077A84);
+    both(e, "erfc(0-5.8)", 0x3FFFFFFFFFFFFFFF);
+    both(e, "erfc(1e-20)", 0x3FF0000000000000);
+    plain(e, "erfc(0.1)", 0x3FEC66B42BB60999);
+    exactly(e, "erfc(0.1)", 0x3FEC66B42BB6099A);
+    both(e, "erfc(28)", 0);
+    both(e, "erfc(0-6)", f64_from(2));
+    both(e, "erfc(1e300)", 0);
+    both(e, "erfc(0-1e300)", f64_from(2));
+    both(e, "erfc(inf)", 0);
+    both(e, "erfc(0-inf)", f64_from(2));
+    both(e, "erfc(nan)", 0x7FF8000000000000);
+    exactly(e, "erfc(40)*1e700", 0x409DA3D8201A929C);
+    exactly(e, "erfc(sqrt(50))", 0x3B326C75E84FB10D);
+    exactly(e, "erfc(sin(pi))", f64_from(1));
+    exactly(e, "erfc(0-2)+erfc(2)-2", 0);
+    refused(e, "erfc()", ABACO_ERR_ARITY, 0);
+    both(e, "erfc(0-20)", f64_from(2));
+    exactly(e, "sign(erfc(1e20*(sqrt(2)^2-2)+1)-erfc(1))", 0);
+    return 0;
+}
+
+fn test_gamma() {
+    var e = evaluator();
+    both(e, "gamma(1)", f64_from(1));
+    both(e, "gamma(5)", f64_from(24));
+    both(e, "gamma(171)", 0x7FA4AB7864418639);                              # 170!
+    both(e, "gamma(172)", 0x7FF0000000000000);
+    both(e, "gamma(0.5)", 0x3FFC5BF891B4EF6B);
+    both(e, "gamma(1.5)", 0x3FEC5BF891B4EF6B);
+    both(e, "gamma(5.5)", 0x404A2BE0247739F2);
+    plain(e, "gamma(0.1)", 0x402306EA7B280D87);
+    exactly(e, "gamma(0.1)", 0x402306EA7B280D88);
+    both(e, "gamma(0-0.5)", 0xC00C5BF891B4EF6B);
+    both(e, "gamma(0-1.5)", 0x4002E7FB0BCDF4F2);
+    both(e, "gamma(0-2.5)", 0xBFEE3FF812E32183);
+    both(e, "gamma(171.5)", 0x7FE0E1863DCAD789);
+    plain(e, "gamma(171.6)", 0x7FEC3ADADC5107B1);
+    exactly(e, "gamma(171.6)", 0x7FEC3ADADC510899);
+    both(e, "gamma(1.4616321449683623)", 0x3FEC56DC82A74AEF);
+    plain(e, "gamma(1e-300)", 0x7E37E43C8800759B);
+    exactly(e, "gamma(1e-300)", 0x7E37E43C8800759C);
+    both(e, "gamma(0-1e-10)", 0xC202A05F20049E23);
+    both(e, "gamma(0-150.5)", 0x89420CF9B3F08B2F);
+    both(e, "gamma(0-170.25)", 0x803E7334B3B3C801);
+    both(e, "gamma(0-177.5)", 0x0000000000000001);
+    plain(e, "gamma(42.42)", 0x4A5B6BA0A7588985);
+    exactly(e, "gamma(42.42)", 0x4A5B6BA0A7588954);
+    plain(e, "gamma(0-41.9999)", 0x3624CFDF98F51409);
+    exactly(e, "gamma(0-41.9999)", 0x3624CFDF98F80B63);
+    both(e, "gamma(171.63)", 0x7FF0000000000000);
+    both(e, "gamma(1e10)", 0x7FF0000000000000);
+    # A value below zero that rounds to it is -0 to Evaluator_eval alone.
+    plain(e, "gamma(0-178.5)", 0x8000000000000000);
+    plain(e, "gamma(0-179.5)", 0);
+    plain(e, "gamma(0-300.5)", 0x8000000000000000);
+    plain(e, "gamma(0-301.5)", 0);
+    exactly(e, "gamma(0-300.5)", 0);
+    # The poles: C's tgamma has the sign of a zero, and NaN at the others.
+    both(e, "gamma(0)", 0x7FF0000000000000);
+    plain(e, "gamma(0*(0-1))", 0xFFF0000000000000);
+    both(e, "gamma(0-1)", 0x7FF8000000000000);
+    both(e, "gamma(0-1e20)", 0x7FF8000000000000);
+    both(e, "gamma(inf)", 0x7FF0000000000000);
+    both(e, "gamma(0-inf)", 0x7FF8000000000000);
+    both(e, "gamma(nan)", 0x7FF8000000000000);
+    exactly(e, "gamma(1/3)", 0x40056E77539482F1);
+    exactly(e, "gamma(pi)", 0x40024DE6C277FAA3);
+    exactly(e, "gamma(sin(4))", 0xC013BAD6653AFC40);
+    exactly(e, "gamma(500.5)/1e1130", 0x40810C33F9AFAB27);
+    exactly(e, "gamma(0-300.25)*1e600", 0xBCEF66B0745213B7);
+    exactly(e, "gamma(1001)/gamma(1000)", f64_from(1000));
+    exactly(e, "gamma(0.5)^2-pi", 0);
+    exactly(e, "gamma(1/3)*gamma(2/3)-2*pi/sqrt(3)", 0);
+    exactly(e, "gamma(2000.5)/gamma(1999.5)-1999.5", 0);
+    exactly(e, "gamma(sqrt(2)^2-5)", 0x7FF8000000000000);
+    exactly(e, "gamma(sin(pi))", 0x7FF0000000000000);
+    refused(e, "gamma()", ABACO_ERR_ARITY, 0);
+    refused(e, "gamma(1,2)", ABACO_ERR_ARITY, 0);
+    exactly(e, "sign(gamma(1e20*(sqrt(2)^2-2)+2.5)-gamma(2.5))", 0);
+    exactly(e, "floor(gamma(1.5)^2*4/pi)", f64_from(1));
+    both(e, "gamma(1e300)", 0x7FF0000000000000);
+    exactly(e, "gamma(0-1e13-0.5)", 0);
+    # Gamma(1 - x) is past 2^(2^40) here, but so may 1/sin(pi*x) be
+    exactly(e, "gamma(0-32829495572-2^-3000)*2^(2^40-3000)+1", 0x3FEFF8F530F76773);
+    exactly(e, "1+gamma(2^-300-32829495572)*2^(2^40-300)", 0x3FF0038567844C47);
+    exactly(e, "gamma(0-32829495571.5)*2^(2^40-20)", 0x3F3E95471D48216A);
+    exactly(e, "gamma(32829495572.25)*2^(20-2^40)", 0x402FA184DBD88F85);
+    # Sums that lose so many bits that the first pass or two cannot tell what they are
+    exactly(e, "gamma(2^124+pi-2^124)", 0x40024DE6C277FAA3);
+    exactly(e, "gamma(1.5+(sqrt(2)*2^125-sqrt(2)*2^125))", 0x3FEC5BF891B4EF6B);
+    exactly(e, "gamma(918)/gamma(917)", f64_from(917));
+    return 0;
+}
+
+fn test_lgamma() {
+    var e = evaluator();
+    both(e, "lgamma(1)", 0);
+    both(e, "lgamma(2)", 0);
+    both(e, "lgamma(0.5)", 0x3FE250D048E7A1BD);
+    both(e, "lgamma(3)", 0x3FE62E42FEFA39EF);
+    both(e, "lgamma(1.5)", 0xBFBEEB95B094C191);
+    both(e, "lgamma(1e10)", 0x4249A43710F467C1);
+    both(e, "lgamma(1e300)", 0x7ED017F38E7A1AB5);
+    both(e, "lgamma(2.5563481638716905e305)", 0x7FEFF459D10B4223);
+    plain(e, "lgamma(1.0000001)", 0xBE6EFD30C8E518B9);
+    exactly(e, "lgamma(1.0000001)", 0xBE6EFD30C89762BD);
+    plain(e, "lgamma(1.9999999)", 0xBE66B2B405FA85A3);
+    exactly(e, "lgamma(1.9999999)", 0xBE66B2B405C19A32);
+    plain(e, "lgamma(0.9)", 0x3FB0FE0882E465B1);
+    exactly(e, "lgamma(0.9)", 0x3FB0FE0882E465B2);
+    both(e, "lgamma(0-0.5)", 0x3FF43F89A3F0EDD6);
+    both(e, "lgamma(0-2.5)", 0xBFACCBF9F5ED0F16);
+    plain(e, "lgamma(0-2.4570247382208006)", 0x3C90323B6D1FE86D);
+    exactly(e, "lgamma(0-2.4570247382208006)", 0x3C8421164971B87C);
+    both(e, "lgamma(0-100.25)", 0xC076B66A2E797B34);
+    both(e, "lgamma(1000)", 0x40B711386DA7CAB6);
+    both(e, "lgamma(1e-300)", 0x4085963447F87FB5);
+    both(e, "lgamma(0-123456.75)", 0xC1343387CB3E0F58);
+    both(e, "lgamma(2.6e305)", 0x7FF0000000000000);
+    both(e, "lgamma(0)", 0x7FF0000000000000);
+    both(e, "lgamma(0-3)", 0x7FF0000000000000);
+    both(e, "lgamma(0-1e300)", 0x7FF0000000000000);
+    both(e, "lgamma(inf)", 0x7FF0000000000000);
+    both(e, "lgamma(0-inf)", 0x7FF0000000000000);
+    both(e, "lgamma(nan)", 0x7FF8000000000000);
+    exactly(e, "lgamma(pi)", 0x3FEA7C795EA35DEC);
+    exactly(e, "lgamma(0.5)-ln(pi)/2", 0);
+    exactly(e, "lgamma(sqrt(4.41)-0.1)", 0);
+    exactly(e, "exp(lgamma(7))-720", 0);
+    refused(e, "lgamma()", ABACO_ERR_ARITY, 0);
+    exactly(e, "sign(lgamma(1e20*(sqrt(2)^2-2)+2.5)-lgamma(2.5))", 0);
+    # numbers whose square or reciprocal is too small or too large to follow
+    exactly(e, "lgamma(2^-600000000000)", 0x42583537FE1BFDE6);
+    exactly(e, "lgamma(2^-(2^40-1))", 0x42662E42FEFA23C1);
+    exactly(e, "lgamma(0-1.25*2^-(2^40+1))", 0x42662E42FEFA48F9);
+    exactly(e, "lgamma(0-2^-(2^40))", 0x42662E42FEFA39EF);
+    both(e, "lgamma(31)", 0x4052AA208B59D0E5);
+    both(e, "lgamma(32)", 0x405385E6FD9E5A40);
+    both(e, "lgamma(33)", 0x405463B59B942084);
+    both(e, "lgamma(918)", 0x40B4DE48FE9EEA7E);
+    both(e, "lgamma(919)", 0x40B4E51B7A262210);
+    both(e, "lgamma(1023)", 0x40B7B059943CDCEE);
+    both(e, "lgamma(1024)", 0x40B7B747C92489CA);
+    exactly(e, "lgamma(900)", 0x40B463AC51A3FB6D);
+    assert_eq(load64(_eval_real(e) + _XC_WORK) < 100000, 1, "a long factorial has no part in it");
+    # with more bits before the point than any pass has: no answer, and at once
+    undecided(e, "lgamma(0-2^4e9/3)");
+    assert_eq(load64(_eval_real(e) + _XC_WORK) < 100000, 1, "a long fraction is not shifted whole");
+    return 0;
+}
+
+# x! is Gamma(x + 1) between the integers. A sign belongs to its operand here, as
+# it does before `^`, so -2.5! is (-2.5)!.
+fn test_factorial() {
+    var e = evaluator();
+    both(e, "0!", f64_from(1));
+    both(e, "5!", f64_from(120));
+    both(e, "170!", 0x7FA4AB7864418639);
+    both(e, "0.5!", 0x3FEC5BF891B4EF6B);
+    both(e, "2.5!", 0x400A96390899A074);
+    both(e, "3.5!", 0x40274371E7866C65);
+    plain(e, "3.9!", 0x4034AAD9CE6FFD2C);
+    exactly(e, "3.9!", 0x4034AAD9CE6FFD2D);
+    plain(e, "170.6!", 0x7FEC3ADADC5107B1);
+    exactly(e, "170.6!", 0x7FEC3ADADC510899);
+    both(e, "0.1!", 0x3FEE71772B7348D9);
+    both(e, "1.1!", 0x3FF0BE67F17F6811);
+    both(e, "(0-0.5)!", 0x3FFC5BF891B4EF6B);
+    both(e, "(0-2.5)!", 0x4002E7FB0BCDF4F2);
+    both(e, "(0-150.25)!", 0x09DA41369E1BDD0B);
+    both(e, "-2.5!", 0x4002E7FB0BCDF4F2);
+    both(e, "factorial(2.5)", 0x400A96390899A074);
+    both(e, "factorial(0-0.5)", 0x3FFC5BF891B4EF6B);
+    plain(e, "(0-179.5)!", 0x8000000000000000);
+    plain(e, "(0-180.5)!", 0);
+    plain(e, "(0-300.5)!", 0);
+    plain(e, "(0-301.5)!", 0x8000000000000000);
+    exactly(e, "(1/2)!^2-pi/4", 0);
+    exactly(e, "(1/3)!-gamma(1/3)/3", 0);
+    # No value at a negative integer, past the largest f64, or beside an infinity.
+    refused(e, "(0-1)!", ABACO_ERR_MATH, 5);
+    refused(e, "-3!", ABACO_ERR_MATH, 2);
+    refused(e, "171!", ABACO_ERR_MATH, 3);
+    refused(e, "170.7!", ABACO_ERR_MATH, 5);
+    refused(e, "1+factorial(170.7)", ABACO_ERR_MATH, 2);
+    refused(e, "1e18!", ABACO_ERR_MATH, 4);
+    refused(e, "1e300!", ABACO_ERR_MATH, 5);
+    refused(e, "(0-1e300)!", ABACO_ERR_MATH, 9);
+    refused(e, "(2^(0-1030)-1)!", ABACO_ERR_MATH, 14);
+    refused(e, "inf!", ABACO_ERR_MATH, 3);
+    refused(e, "nan!", ABACO_ERR_MATH, 3);
+    both(e, "(0-175.5)!", 0x8000000000723A81);
+    both(e, "(0-172.5)!", 0x0000238EE05C879E);
+    exactly(e, "1+(2^-300-32829495573)!*2^(2^40-300)", 0x3FF0038567844C47);
+    refused(e, "(1e-9000-1)!", ABACO_ERR_MATH, 11);                      # next to a pole, and no f64
+    refused(e, "(1/2^27000-1)!", ABACO_ERR_MATH, 13);
+    exactly(e, "(0-1e-700)!", f64_from(1));
+    # Beside 0, 1, 2 and so on there is no pole, whether x is an integer or not.
+    exactly(e, "(0-exp(0-2000))!", f64_from(1));
+    exactly(e, "(exp(1000)*exp(0-1000)-1)!", f64_from(1));
+    exactly(e, "(tanh(5000))!", f64_from(1));
+    exactly(e, "(1+exp(0-5000))!", f64_from(1));
+    exactly(e, "(3-erfc(200))!", f64_from(6));
+    exactly(e, "(1e95+sqrt(2)-1e95)!", 0x3FF40FA0D249469E);
+    exactly(e, "gcd((sqrt(2)^2+3)!,16)", f64_from(8));
+    exactly_refused(e, "(sqrt(2)^2-3)!", ABACO_ERR_MATH);
+    exactly_refused(e, "(0-1+exp(0-2000))!", ABACO_ERR_MATH);
+    # How near x is to an integer is not a number the expression has met.
+    exactly(e, "((1+10^(0-350))*(1-10^(0-350))+4+(sqrt(2)^2-2))!-floor(4*atan(1)/pi)", f64_from(119));
+    # The factorial of a computed integer is an integer, whatever comes after it.
+    exactly(e, "floor((sqrt(2)^2+168)!^3/170!^3)", f64_from(1));
+    exactly(e, "gcd((sqrt(2)^2+1)!*1e700/1e700,16)", f64_from(2));
+    exactly(e, "((sqrt(2)^2+168)!-170!)*10^457", 0);
+    exactly(e, "floor(exp(ln(9))!/1e600*1e600)", f64_from(362880));
+    assert_eq(load64(_eval_real(e) + _XC_WORK) < 2000000, 1, "and costs no more bits than one");
+    # Past the largest f64 it need not be known for one.
+    exactly_refused(e, "(171+exp(0-5000))!", ABACO_ERR_MATH);
+    assert_eq(load64(_eval_real(e) + _XC_WORK) < 100000, 1, "and is not worked out");
+    exactly_refused(e, "(256-exp(0-5000))!", ABACO_ERR_MATH);
+    exactly_refused(e, "(300+exp(0-5000))!", ABACO_ERR_MATH);
+    exactly_refused(e, "(512+exp(0-5000))!", ABACO_ERR_MATH);
+    exactly_refused(e, "(exp(2^41))!", ABACO_ERR_MATH);
+    exactly_refused(e, "factorial(exp(2^41))", ABACO_ERR_MATH);
+    exactly_refused(e, "factorial(inf)", ABACO_ERR_MATH);
+    # An integer or not: that decides between a refusal and next to nothing.
+    undecided(e, "(-exp(2^41))!");
+    assert_eq(eval_err_at(e), 12, "at the factorial, not before it");
+    undecided(e, "factorial(-exp(2^41))");
+    undecided(e, "(0-1e3000)!");
+    undecided(e, "(0-exp(3000))!");
+    exactly(e, "(0-exp(700))!", 0);
+    exactly(e, "(1e60*(sqrt(2)^2-2)+170)!-170!", 0);
+    exactly(e, "(2^(3-2^40)*sqrt(2))!", f64_from(1));
+    exactly(e, "(exp(0-2^41))!", f64_from(1));
+    return 0;
+}
+
+# One of src/real.cyr's functions of x (and y).
+fn _real_of(c, which, x, y) {
+    if (which == 0) { return _xr_gamma(c, x, 0); }
+    if (which == 1) { return _xr_gamma(c, x, 1); }
+    if (which == 2) { return _xr_erf(c, x, 0); }
+    if (which == 3) { return _xr_erf(c, x, 1); }
+    if (which == 4) { return _xr_cbrt(c, x); }
+    if (which == 5) { return _xr_hypot(c, x, y); }
+    return _xr_log(c, x, y);
+}
+
+# The function with the work it may take used up after `left` more. The code, or
+# -100 for no number and no code, which a caller would take for a number.
+fn _real_stopped(c, which, n, d, left) {
+    _xr_pass(c, 128, 0);
+    var x = _xr_div(c, _xr_int(c, n), _xr_int(c, d));
+    var y = _xr_div(c, _xr_int(c, 7), _xr_int(c, 3));
+    store64(c + _XC_WORK, _XR_WORK - left);
+    var r = _real_of(c, which, x, y);
+    var code = load64(c + _XC_CODE);
+    if (r == 0 && code == 0) { return 0 - 100; }
+    return code;
+}
+
+# The function of n/d, stopped at 400 points one after another; how often it was.
+fn _real_stops(c, which, n, d) {
+    var room = 100000000;
+    _real_stopped(c, which, n, d, room);                                 # makes the constants
+    assert_eq(_real_stopped(c, which, n, d, room) != 0 - 100, 1, "a number or a reason");
+    var all = load64(c + _XC_WORK) - (_XR_WORK - room);
+    var stops = 0;
+    var missing = 0;
+    var left = 0;
+    while (left < all) {
+        var code = _real_stopped(c, which, n, d, left);
+        if (code == 0 - 100) { missing = missing + 1; }
+        if (code == _XR_UNDECIDED) { stops = stops + 1; }
+        left = left + all / 400 + 1;
+    }
+    assert_eq(missing, 0, "a stopped function says so");
+    return stops;
+}
+
+# A computation may be stopped at any step, by the work limit or by refused memory,
+# and every number after that step is then missing. None may be read.
+fn test_stopped() {
+    var c = _eval_real(evaluator());
+    var which = 0;
+    while (which < 7) {
+        var stops = _real_stops(c, which, 21, 10);
+        stops = stops + _real_stops(c, which, 1, 1000000);
+        stops = stops + _real_stops(c, which, 25, 2);
+        stops = stops + _real_stops(c, which, 65658991143, 2);           # Gamma is near 2^(2^40)
+        if (which != 6) {                                                # log is for x > 0
+            stops = stops + _real_stops(c, which, 0 - 7, 2);
+            stops = stops + _real_stops(c, which, 0 - 65658991143, 2);
+        }
+        assert_eq(stops > 100, 1, "the function was stopped on the way");
+        which = which + 1;
+    }
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    println("=== abaco evaluator function tests ===");
+    test_extremes();
+    test_gcd_lcm();
+    test_mod();
+    test_perm();
+    test_clamp();
+    test_cbrt();
+    test_hypot();
+    test_lerp();
+    test_log_base();
+    test_spread();
+    test_erf();
+    test_erfc();
+    test_gamma();
+    test_lgamma();
+    test_factorial();
+    test_stopped();
+    # As every suite: 1 for any failure, never the count (an exit code is 8 bits).
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

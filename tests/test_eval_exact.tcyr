@@ -100,7 +100,7 @@ fn test_values() {
     value(e, "1e308*10/100", 0x7FAC7B1F3CAC7433);
     value(e, "1e-320*1e-10*1e20", 0x000012688B70E62B);
     value(e, "1e400/1e399", 0x4024000000000000);
-    fails(e, "0.5!+1", ABACO_ERR_MATH, 3);
+    value(e, "0.5!+1", 0x3FFE2DFC48DA77B5);
     value(e, "factorial(sqrt(3)^2)", 0x4018000000000000);
     value(e, "3!!", 0x4086800000000000);
     value(e, "170!/169!", 0x4065400000000000);
@@ -325,7 +325,7 @@ fn test_errors() {
     fails(e, "mean()", ABACO_ERR_ARITY, 0);
     fails(e, "2+factorial(171)", ABACO_ERR_MATH, 2);
     fails(e, "2+(0-1)!", ABACO_ERR_MATH, 7);
-    fails(e, "3+0.5!", ABACO_ERR_MATH, 5);
+    fails(e, "3+170.7!", ABACO_ERR_MATH, 7);
     fails(e, "inf!", ABACO_ERR_MATH, 3);
     fails(e, "nextprime(9223372036854775783)", ABACO_ERR_MATH, 0);
     fails(e, "gcd(inf,3)", ABACO_ERR_MATH, 0);

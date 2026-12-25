@@ -10,27 +10,6 @@
 > against an oracle that does not call the code under test, and has a bench row
 > before and after.
 
-## 2.10.0 — evaluator: functions
-
-- [ ] **Γ, ln Γ, erf, erfc.** None is in ganita. Port fdlibm 5.3's
-      `e_lgamma_r.c` and `s_erf.c` into ganita, as `tan` went; abaco exposes
-      them here. `gamma(x)` comes from ln Γ with the reflection formula, and
-      `x!` for a non-integer x becomes Γ(x + 1). Today `3.5!` is
-      `ABACO_ERR_MATH`. Accuracy is pinned against mpmath at 400 bits, with a
-      ulp budget per function.
-- [ ] **From the stdlib**: `cbrt` and `hypot` (ganita), `clamp` and `lerp`
-      (math).
-- [ ] **Arity by name**:
-      - `log(x, b)` beside `log(x)`;
-      - variadic `min`, `max`, `gcd` and `lcm` (today `min(1, 2, 3)` is
-        `ABACO_ERR_ARITY`);
-      - `perm(n, k)`, exact like `abaco_binomial`;
-      - sample `svar` and `sstdev` beside the population `stddev`.
-      `_fn_arity` becomes a range.
-- [ ] **`mod(a, b)`**: floored modulo as a function. `%` reads as percent
-      when a sign follows it, so `7 % -3` is 7 % − 3 = −2.93. `mod(7, -3)` is
-      −2, unambiguously. The README documents the `%` rule.
-
 ## 2.11.0 — evaluator: literals and operators
 
 - [ ] **Integer literals** in base 16, 8 and 2 (`0x1F`, `0o17`, `0b1011`),
@@ -114,6 +93,9 @@
   first, second, third and fifth are filed there (2026-12-18). abaco computes all
   five through `src/real.cyr` at 20–35 µs a call; when ganita ships them,
   `_eval_hyper` goes.
+- **ganita: correctly rounded `gamma`, `lgamma`, `erf` and `erfc`**, and a logarithm to
+  any base. ganita has none of them; abaco computes them through `src/real.cyr` at
+  20–80 µs a call or more ([ADR 0006](../adr/0006-special-functions.md)). Not filed yet.
 - **ganita: `ldexp` / `frexp` (or `scalbn` / `ilogb`).** abaco carries two
   private copies of exact power-of-two scaling and exponent extraction:
   `_pow_scale` / `_frexp1` in `eval` (mean, stddev, literals) and

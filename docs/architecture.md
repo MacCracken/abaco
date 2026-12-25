@@ -12,13 +12,13 @@ abaco
 ├── src/core.cyr      — Value, Unit, UnitCategory, Currency,
 │                       ConversionResult, str_lower / str_upper
 ├── src/ntheory.cyr   — is_prime, next/prev_prime, factor, totient,
-│                       abaco_binomial, mod_pow
+│                       abaco_binomial, abaco_perm, mod_pow
 ├── src/dsp.cyr       — Windows, interpolation, dB, MIDI, chromagram,
 │                       SIMD batch ops, samples↔ms, BPM↔Hz
 ├── src/real.cyr      — Exact rationals and proven balls, rounded once
 │                       (internal: `_xr_*`)
 ├── src/eval.cyr      — Tokenizer + recursive-descent parser,
-│                       Evaluator, 56 built-in functions, variables,
+│                       Evaluator, 68 built-in functions, variables,
 │                       exact evaluation, error places
 ├── src/units.cyr     — UnitRegistry (vec + 2 hashmaps),
 │                       reg_add / reg_add_inv / reg_alias / reg_spelling,

@@ -716,8 +716,8 @@ fn test_ntheory_names() {
 # (it was ABACO_ERR_UNKNOWN_FN, indistinguishable from a misspelt name).
 fn test_arity_error() {
     ev_err_is("sin(1, 2)", ABACO_ERR_ARITY, "sin takes one argument");
-    ev_err_is("max(1)", ABACO_ERR_ARITY, "max takes two");
-    ev_err_is("gcd(1, 2, 3)", ABACO_ERR_ARITY, "gcd takes two");
+    ev_err_is("max(1)", ABACO_ERR_ARITY, "max takes at least two");
+    ev_err_is("atan2(1, 2, 3)", ABACO_ERR_ARITY, "atan2 takes two");
     ev_err_is("mean()", ABACO_ERR_ARITY, "mean takes at least one");
     ev_err_is("sqrt()", ABACO_ERR_ARITY, "sqrt() has no argument");
     ev_err_is("foo(1)", ABACO_ERR_UNKNOWN_FN, "an unknown name is still UNKNOWN_FN");
@@ -2246,10 +2246,7 @@ fn test_nan_and_integer_args() {
     r = Evaluator_eval(e, "median(1, sqrt(0-1), 3)");
     assert(f64_eq(r, r) == 0, "median with a NaN is NaN");
     # A fraction is outside the integer functions' domain (2.4.8 truncated it).
-    ev_err_is("2.5!", ABACO_ERR_MATH, "2.5! is a math error (was 2)");
-    ev_err_is("3.9!", ABACO_ERR_MATH, "3.9! is a math error (was 6)");
-    ev_err_is("(0-0.5)!", ABACO_ERR_MATH, "(-0.5)! is a math error (was 1)");
-    ev_err_is("factorial(2.5)", ABACO_ERR_MATH, "factorial(2.5) is a math error (was 2)");
+    # A factorial's is Gamma(x + 1) since 2.10.0 (test_eval_functions.tcyr).
     ev_err_is("gcd(7.5, 5)", ABACO_ERR_MATH, "gcd(7.5, 5) is a math error (was 1)");
     ev_err_is("binomial(5.5, 2)", ABACO_ERR_MATH, "binomial(5.5, 2) is a math error");
     ev_err_is("nextprime(2.5)", ABACO_ERR_MATH, "nextprime(2.5) is a math error");

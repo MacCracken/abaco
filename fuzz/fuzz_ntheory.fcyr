@@ -11,6 +11,8 @@
 #   - near 2^63, next_prime(n) returns: 0 exactly when n >= 2^63 - 25,
 #     otherwise the smallest prime above n.
 #   - abaco_binomial obeys Pascal's rule whenever all three terms fit.
+#   - abaco_perm(n, k) is n*abaco_perm(n - 1, k - 1), and refused only where that
+#     product exceeds an i64.
 #   - 2.5.2: n built from 2-4 known primes (next_prime of random seeds, small,
 #     just past ABACO_FACTOR_TRIAL, and up to ~2^31.5, so most products go
 #     through Pollard-Brent rho): factor(n) is exactly those primes, sorted,
@@ -514,6 +516,20 @@ fn main() {
                     println(") refused though it fits"); sys_exit(1);
                 }
             }
+        }
+
+        # P(n, k) = n*P(n - 1, k - 1): one factor on what the call before gave.
+        var pn = _fz_u(60) + 1;
+        if (_fz_u(4) == 0) { pn = _fz_n(); }
+        if (pn < 1) { pn = 1; }
+        var pk = _fz_u(24) + 1;
+        var s0, p0 = abaco_perm(pn, pk);
+        var s1, p1 = abaco_perm(pn - 1, pk - 1);
+        var fits = 0;
+        if (is_ok(s1) == 1) { if (p1 == 0 || pn <= 9223372036854775807 / p1) { fits = 1; } }
+        if (is_ok(s0) != fits || (fits == 1 && p0 != pn * p1)) {
+            _fz_puts("FAIL: P("); print_num(pn); _fz_puts(","); print_num(pk);
+            println(") is not n*P(n - 1, k - 1)"); sys_exit(1);
         }
 
         # Factorisation past the trial bound, against a known answer (2.5.2).

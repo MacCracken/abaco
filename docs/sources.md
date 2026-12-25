@@ -120,6 +120,11 @@ source. No magic numbers.
   any result above i64_MAX / k (C(62, 31) onward).
   - Knuth, D. E. *TAOCP Vol. 1* (3rd ed.), §1.2.6 (the factorial form, the
     symmetry C(n, k) = C(n, n − k), and the step from C(n, k) to C(n, k+1)).
+- **k-permutations (`abaco_perm`, 2.10.0)** — the falling factorial
+  n·(n − 1)⋯(n − k + 1), each product tested against i64_MAX before it is formed.
+  The partial products only grow, so the result is exact iff it fits in i64. It is 0
+  for k > n, where one factor is 0.
+  - Knuth, *TAOCP Vol. 1* (3rd ed.), §1.2.5 (permutations; p(n, k)).
 - **`mod_pow` with a negative exponent** — the exponent is read as a u64, as
   `bayan_u64_powmod`'s contract says.
 
@@ -645,9 +650,25 @@ source. No magic numbers.
   - Shewchuk, J. R. (1997). "Adaptive precision floating-point arithmetic and
     fast robust geometric predicates." *Discrete & Computational Geometry* 18,
     305–363. doi:10.1007/PL00009321
-- **stddev / stdev (`_eval_stddev`)** — the population form √(Σ(x − x̄)²/n),
-  on arguments scaled so that max |x| lies in [1, 2), so neither the
-  deviations nor their squares overflow or underflow.
+- **Sample variance (`_eval_spread`; `stddev` / `stdev`, and `svar`, `sstdev` from
+  2.10.0)** — with V = Σ(x − x̄)², `stddev` is √(V/n), the population form, `svar`
+  V/(n − 1) and `sstdev` √(V/(n − 1)), the sample's. They work on arguments scaled so
+  that max |x| lies in [1, 2), so neither the deviations nor their squares overflow
+  or underflow.
+  - **2.10.0: correctly rounded.** V stays a pair of f64s through the division (whose
+    remainder is exact) and one Newton step for the square root. With u = 2⁻⁵³ and
+    n ≤ 32 its relative error is below 2⁻⁹³:
+    - a deviation is within 4u² of itself: x − m̂ is an exact two-sum, and only where
+      it needs both parts, and is then no less than half of m̂, does taking off the
+      mean's low part round;
+    - the compensated sum adds at most n²u²/2, and the rounded Σd at most n²u² through
+      the correction (Σd)²/n;
+    - the mean's own error is the same in every deviation, and (Σd)²/n takes it out.
+
+    The result is rounded with 2⁻⁸⁸ of slack each way (Ziv's test, below). Where the
+    two differ, or the result is subnormal, it comes from exact fractions
+    (`src/real.cyr`), about once in 2³⁴ random calls and always for a tie. The
+    `stddev` of 2.9.1 was one unit off for 15 to 18 % of ordinary data.
   - **2.6.0:** the corrected two-pass sum Σd² − (Σd)²/n. The uncorrected form
     of 2.4.10–2.5.2 was off by up to 443,769 ulp.
   - **2.7.0:**
@@ -657,9 +678,9 @@ source. No magic numbers.
       squared as a double-double (Dekker's two-product);
     - Σd² is compensated.
 
-    Three roundings are left (the sum, the division, the square root), which keep
-    it within 1.5 ulp; the worst of 100,000 random cases was 1.10. 2.6.0 was 57–89
-    ulp off on data spread less than an ulp of the mean.
+    Three roundings were left until 2.10.0 (the sum, the division, the square
+    root), up to 1.5 ulp. 2.6.0 was 57–89 ulp off on data spread less than an ulp
+    of the mean.
   - Knuth, D. E. (1997). *The Art of Computer Programming*, vol. 2, 3rd ed.,
     §4.2.2 (two-sum).
   - Dekker, T. J. (1971). "A floating-point technique for extending the
@@ -667,13 +688,15 @@ source. No magic numbers.
   - Chan, T. F., Golub, G. H. & LeVeque, R. J. (1983). "Algorithms for
     computing the sample variance: analysis and recommendations." *The
     American Statistician* 37(3), 242–247.
+  - Neumaier, A. (1974). "Rundungsfehleranalyse einiger Verfahren zur Summation
+    endlicher Summen." *ZAMM* 54, 39–51 (the compensated sum).
   - Higham, N. J. (2002). *Accuracy and Stability of Numerical Algorithms*,
     2nd ed., SIAM, §1.9 (two-pass variance) and ch. 4 (summation).
 - **Correctly rounded functions (2.9.0).** `sin`, `cos`, `tan`, `exp`, `ln`,
-  `log2`, `log` / `log10`, `asin`, `acos`, `atan`, `atan2`, `tanh` and `x^y` with a
-  non-integer y are ganita's `ganita_f64_*_cr` (Cyrius 6.7.19 and later): the f64
-  nearest to the exact result, so the same bits on every target. Their sources are
-  in ganita's own `docs/sources.md`. `sinh`, `cosh`, `asinh`, `acosh` and `atanh`
+  `log2`, `log` / `log10`, `asin`, `acos`, `atan`, `atan2`, `tanh`, `x^y` with a
+  non-integer y and from 2.10.0 `hypot` are ganita's `ganita_f64_*_cr` (Cyrius 6.7.19
+  and later), and `cbrt` its `ganita_f64_cbrt`: the f64 nearest to the exact result, so
+  the same bits on every target. Their sources are in ganita's own `docs/sources.md`. `sinh`, `cosh`, `asinh`, `acosh` and `atanh`
   have no such function there and go through exact real arithmetic, below.
   Through 2.8.0 up to half of the results were one unit off, `x^y` was up to
   302 ulp off, and eleven functions gave other bits on aarch64 than on x86_64.
@@ -686,7 +709,18 @@ source. No magic numbers.
     correctly rounded last bit." *ACM Transactions on Mathematical Software*
     17(3), 410–423 — the rounding test, and a second, more precise pass when it
     fails.
-- **Floored modulo, exact (`_eval_mod`)** — `%` follows `a − ⌊a/b⌋·b`
+- **Linear interpolation (`_eval_lerp`, 2.10.0)** — a + t·(b − a) of the exact
+  numbers, rounded once: `lerp(a, b, 0)` is a, `lerp(a, b, 1)` is b, and nothing
+  overflows on the way. t·a and t·b are exact two-products (Dekker 1971, above), and
+  a + tb − ta an exact expansion of them (Shewchuk 1997, above). Exponents so far
+  out that a product would not be exact go to exact fractions.
+- **Logarithm to any base (`_eval_log`, 2.10.0)** — `log(x, b)` is ln x/ln b, by
+  `log2` and `log10` for the bases 2 and 10. It is an integer or a fraction exactly
+  where x^q = b^p; for rationals it is otherwise transcendental, so never a tie
+  between two f64s, and the loop at a rising precision ends.
+  - Gelfond–Schneider (1934), in Baker (1975), below, ch. 2.
+- **Floored modulo, exact (`_eval_mod`)** — `%`, and `mod(a, b)` from 2.10.0, follow
+  `a − ⌊a/b⌋·b`
   (the result takes b's sign) but is computed by binary long division: each
   step subtracts the largest |b|·2^k ≤ r, and that subtraction is exact by
   Sterbenz's lemma, so the remainder is exact for every finite pair. Through
@@ -699,9 +733,10 @@ source. No magic numbers.
   - Knuth, *TAOCP Vol. 1* (3rd ed.), §1.2.4 (x mod y = x − y⌊x/y⌋).
 - **Integer arguments (`_int_arg`)** — the evaluator's integer functions
   (`factorial`/`!`, `isprime`, `nextprime`, `prevprime`, `totient`, `fib`,
-  `gcd`, `lcm`, `binomial`) take an argument only when it is an integer inside
-  i64; a fraction, NaN or ±∞ is `ABACO_ERR_MATH` (`isprime` answers 0).
-  Through 2.4.8 a fraction was truncated silently: `3.9!` was 6.
+  `gcd`, `lcm`, `binomial`, `perm`) take an argument only when it is an integer
+  inside i64; a fraction, NaN or ±∞ is `ABACO_ERR_MATH` (`isprime` answers 0, and
+  from 2.10.0 the factorial of a fraction is Γ(x + 1)). Through 2.4.8 a fraction was
+  truncated silently: `3.9!` was 6.
 - **No totient domain cap (2.5.2)** — through 2.5.1 the evaluator refused
   `totient(n)` past 10¹² (`ABACO_TOTIENT_MAX`), because φ(n) trial-divided to
   √n. With Pollard–Brent rho any i64 takes a few milliseconds at most, so the
@@ -734,8 +769,10 @@ source. No magic numbers.
 
 ## Exact real arithmetic — `src/real.cyr`
 
-`Evaluator_eval_exact` and five hyperbolics of `Evaluator_eval`. What was decided
-and what it refuses: [ADR 0005](adr/0005-exact-evaluation.md). First written for
+`Evaluator_eval_exact`, and in `Evaluator_eval` five hyperbolics, Γ, ln |Γ|, erf, erfc,
+the logarithm to any base, and whatever a fast form leaves open. What was decided
+and what it refuses: [ADR 0005](adr/0005-exact-evaluation.md) and
+[0006](adr/0006-special-functions.md). First written for
 muharrir (`scripts/oracle/exact/`), same author and licence.
 
 - **Balls** — a midpoint and a radius, each step's radius bounded from its
@@ -779,13 +816,43 @@ muharrir (`scripts/oracle/exact/`), same author and licence.
     ch. 1.
   - Brent, R. P. & Zimmermann, P. (2010). *Modern Computer Arithmetic*, Cambridge
     University Press, ch. 4.
+- **Cube root and hypot (2.10.0).** ∛ of a natural is Newton's iteration from above
+  on integers, begun with the root of its first bits, and exact for a cube; `hypot` is
+  the square root of an exact sum. ∛x of an f64 x is never a tie: a number half-way
+  between two f64s has 54 significant bits, and its cube more than an f64 holds.
+  `hypot` may be one, and is then a fraction and rounds to even.
+  - Cohen (1993), above, §1.7 (algorithm 1.7.1, the iteration for the square root).
+- **Γ and ln |Γ| (2.10.0)** by Stirling's series,
+  ln Γ(X) = X(ln X − 1) + ½ ln(2π/X) + Σ (−1)^(k−1)·|B₂ₖ|/(2k(2k − 1)X^(2k−1)), at an
+  X ≥ prec/4 + 2 that is x, or x + n with Γ(x) = Γ(X)/(x(x + 1)⋯(x + n − 1)). For
+  X > 0 the sum leaves out less than its next term. A negative x is reflected,
+  Γ(x)Γ(1 − x) = π/sin(πx), with x's distance to the nearest integer taken off exactly
+  before the sine, so that nothing is lost next to a pole.
+  - NIST Digital Library of Mathematical Functions, §5.5(ii) (5.5.3, reflection),
+    §5.11(i) (5.11.1, Stirling's series) and §5.11(ii) (its remainder).
+  - **Bernoulli numbers** from the tangent numbers, B₂ₖ = (−1)^(k−1)·2k·Tₖ/(4ᵏ(4ᵏ − 1))
+    (DLMF 24.15.4), which are integers and come from additions and small products.
+    The coefficients are made once per evaluator and precision.
+    - Brent, R. P. & Harvey, D. (2013). "Fast computation of Bernoulli, tangent and
+      secant numbers." *Computational and Analytical Mathematics*, Springer, 127–142
+      (arXiv:1108.0286), algorithm TangentNumbers.
+- **erf and erfc (2.10.0)** by erf x = (2x/√π)·e^(−x²)·Σ (2x²)ᵏ/(2k + 1)!!, all of whose
+  terms are positive, with e^(−x²) more bits for 1 − erf x; and from x² ≈ 0.7·prec on
+  by the asymptotic series erfc x = e^(−x²)/(x√π)·Σ (−1)ᵏ(2k − 1)!!/(2x²)ᵏ, whose
+  remainder is below the first term left out.
+  - DLMF 7.6.2, 7.12.1 and §7.12(i).
+- **No proof that Γ or erf is never a tie** between two f64s at an f64 argument is
+  known, except where they are answered first. Past the most bits the exact evaluator
+  uses, `_eval_by_real` therefore takes one for a tie, by that evaluator's convention.
+  None has been met.
 - **tan at a pole** is ±∞ by the sign of the sine: IEEE 754-2019 §9.2, tanPi.
 - **isprime past i64** — the strong test to the first 13 prime bases proves n
   prime below 3317044064679887385961981. A failed test proves n composite at any
   size.
   - Sorenson, J. & Webster, J. (2017). "Strong pseudoprimes to twelve prime
     bases." *Mathematics of Computation* 86(304), 985–1003.
-- **Checked** against Python integers and MPFR 4.2 at 12,000 bits.
+- **Checked** against Python integers and MPFR 4.2 at 12,000 bits; the functions of
+  2.10.0 against Python fractions and mpmath at 1,200 to 3,000 bits.
 
 ## Natural language, history, currency — `src/ai.cyr`
 

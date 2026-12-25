@@ -62,6 +62,24 @@ fn _bench_eval_acosh() { Evaluator_eval(_ev, "acosh(2.3)"); return 0; }
 fn _bench_eval_atanh() { Evaluator_eval(_ev, "atanh(0.3)"); return 0; }
 fn _bench_eval_deg() { Evaluator_eval(_ev, "deg(1.3)"); return 0; }
 fn _bench_eval_rad() { Evaluator_eval(_ev, "rad(77)"); return 0; }
+# 2.10.0. The special functions go through src/real.cyr for every argument; the
+# first of them in an evaluator also makes its table of Stirling coefficients.
+fn _bench_eval_max4() { Evaluator_eval(_ev, "max(1, 7, 3, 5)"); return 0; }
+fn _bench_eval_gcd4() { Evaluator_eval(_ev, "gcd(84, 126, 210, 294)"); return 0; }
+fn _bench_eval_perm() { Evaluator_eval(_ev, "perm(20, 10)"); return 0; }
+fn _bench_eval_mod() { Evaluator_eval(_ev, "mod(0 - 7.5, 2.1)"); return 0; }
+fn _bench_eval_clamp() { Evaluator_eval(_ev, "clamp(7, 0, 5)"); return 0; }
+fn _bench_eval_cbrt() { Evaluator_eval(_ev, "cbrt(2)"); return 0; }
+fn _bench_eval_hypot() { Evaluator_eval(_ev, "hypot(1, 2)"); return 0; }
+fn _bench_eval_lerp() { Evaluator_eval(_ev, "lerp(1.1, 2.3, 0.3)"); return 0; }
+fn _bench_eval_log_base() { Evaluator_eval(_ev, "log(7.7, 3)"); return 0; }
+fn _bench_eval_svar8() { Evaluator_eval(_ev, "svar(1, 2, 3, 4, 5, 6, 7, 8.5)"); return 0; }
+fn _bench_eval_sstdev8() { Evaluator_eval(_ev, "sstdev(1, 2, 3, 4, 5, 6, 7, 8.5)"); return 0; }
+fn _bench_eval_erf() { Evaluator_eval(_ev, "erf(0.7)"); return 0; }
+fn _bench_eval_erfc() { Evaluator_eval(_ev, "erfc(3.1)"); return 0; }
+fn _bench_eval_gamma() { Evaluator_eval(_ev, "gamma(5.3)"); return 0; }
+fn _bench_eval_lgamma() { Evaluator_eval(_ev, "lgamma(5.3)"); return 0; }
+fn _bench_eval_fact_real() { Evaluator_eval(_ev, "3.5!"); return 0; }
 # 2.9.0: Evaluator_eval_exact. `zero` and `floor` need the last pass: only there
 # is a sign or an integer that no precision shows taken for what it looks like.
 fn _bench_exact_literal() { Evaluator_eval_exact(_ev, "1.602176634e-19"); return 0; }
@@ -77,6 +95,8 @@ fn _bench_exact_fractions() {
     return 0;
 }
 fn _bench_exact_long_add() { Evaluator_eval_exact(_ev, "1+2+3+4+5+6+7+8+9+10"); return 0; }
+fn _bench_exact_erf() { Evaluator_eval_exact(_ev, "erf(0.7)"); return 0; }
+fn _bench_exact_gamma() { Evaluator_eval_exact(_ev, "gamma(5.3)"); return 0; }
 # The NL front end and a history push at capacity, the case that copied the
 # whole history on every push through 2.4.8 (CHANGELOG 2.4.9).
 fn _bench_nl_parse_convert() { nl_parse("convert 5 MW to kW"); return 0; }
@@ -307,7 +327,79 @@ fn main() {
     bench_run(b, &_bench_eval_rad, BENCH_ITERS);
     bench_report(b);
 
+    b = bench_new("max4");
+    bench_run(b, &_bench_eval_max4, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("gcd4");
+    bench_run(b, &_bench_eval_gcd4, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("perm");
+    bench_run(b, &_bench_eval_perm, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("mod");
+    bench_run(b, &_bench_eval_mod, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_clamp");
+    bench_run(b, &_bench_eval_clamp, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("cbrt");
+    bench_run(b, &_bench_eval_cbrt, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_hypot");
+    bench_run(b, &_bench_eval_hypot, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("eval_lerp");
+    bench_run(b, &_bench_eval_lerp, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("log_base");
+    bench_run(b, &_bench_eval_log_base, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("svar8");
+    bench_run(b, &_bench_eval_svar8, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("sstdev8");
+    bench_run(b, &_bench_eval_sstdev8, BENCH_ITERS);
+    bench_report(b);
+
+    b = bench_new("erf");
+    bench_run(b, &_bench_eval_erf, 2000);
+    bench_report(b);
+
+    b = bench_new("erfc");
+    bench_run(b, &_bench_eval_erfc, 2000);
+    bench_report(b);
+
+    b = bench_new("gamma");
+    bench_run(b, &_bench_eval_gamma, 2000);
+    bench_report(b);
+
+    b = bench_new("lgamma");
+    bench_run(b, &_bench_eval_lgamma, 2000);
+    bench_report(b);
+
+    b = bench_new("fact_real");
+    bench_run(b, &_bench_eval_fact_real, 2000);
+    bench_report(b);
+
     println("--- eval_exact ---");
+    b = bench_new("exact_erf");
+    bench_run(b, &_bench_exact_erf, 2000);
+    bench_report(b);
+
+    b = bench_new("exact_gamma");
+    bench_run(b, &_bench_exact_gamma, 2000);
+    bench_report(b);
+
     b = bench_new("exact_literal");
     bench_run(b, &_bench_exact_literal, BENCH_ITERS);
     bench_report(b);

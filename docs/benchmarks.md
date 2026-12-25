@@ -105,6 +105,45 @@ where their loops happen to lie. Their code is the same, and with the code moved
 bytes at a time `power_spectrum_513` takes 581 to 745 ns in 2.9.0 and 578 to 721 ns in
 2.9.1, `simd_mac_4096` 7.7 to 9.3 µs and 7.7 to 8.7 µs.
 
+## 2.10.0 against 2.9.1
+
+The machine was too loaded for a comparison of times (`addition`, whose instructions are
+the same in both, read 15 % slower), so these are user-mode instructions per call, as for
+2.9.0:
+
+| Expression | 2.9.1 | 2.10.0 | |
+|---|---:|---:|---:|
+| `2+3` | 2,275 | 2,275 | 0 % |
+| `2 * 7 + 1` | 3,307 | 3,307 | 0 % |
+| `log2(1024)` | 4,400 | 4,468 | +1.5 % |
+| `min(3, 5)` | 5,001 | 5,064 | +1.3 % |
+| `gcd(12,18)` | 5,349 | 5,465 | +2.2 % |
+| `lcm(12, 18)` | 5,561 | 5,701 | +2.5 % |
+| `5!` | 1,835 | 1,874 | +2.1 % |
+| `sinh(1.3)` | 142,359 | 142,815 | +0.3 % |
+| `mean(1,2,3,4)` | 8,361 | 8,369 | +0.1 % |
+| `stddev` of 8 numbers | 18,481 | 19,169 | +3.7 % |
+
+A call pays for the longer table of names, `stddev` for its correct rounding. The new
+functions, with the best time of 12 runs on the same loaded machine:
+
+| Row | Expression | Instructions | Time |
+|---|---|---:|---:|
+| `cbrt` | `cbrt(7.7)` | 5,493 | 0.8 µs |
+| `eval_hypot` | `hypot(1.7, 2.9)` | 6,483 | 1.0 µs |
+| `max4` | `max(1, 2, 3, 4)` | 7,198 | 1.1 µs |
+| `eval_lerp` | `lerp(1.1, 2.2, 0.3)` | 8,516 | 1.2 µs |
+| `svar8` | `svar` of 8 numbers | 19,305 | 1.8 µs |
+| `log_base` | `log(7.7, 3)` | 240,126 | 32 µs |
+| `erf` | `erf(0.7)` | 269,421 | 32 µs |
+| `lgamma` | `lgamma(5.3)` | 513,752 | 43 µs |
+| `fact_real` | `3.5!` | 480,114 | 59 µs |
+| `gamma` | `gamma(5.3)` | 554,606 | 69 µs |
+
+The rows of `cbrt`, `eval_hypot` and `eval_lerp` time other arguments of the same cost.
+The 2.10.0 run in the CSV trail and in `bench-latest.md` was taken under the same load:
+rows whose code did not change read 1.6 times as slow at the median as in the run before.
+
 ## Running
 
 ```bash

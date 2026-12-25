@@ -70,11 +70,13 @@ twins, `_eval_hyper` and its cost go.
 - The bundle grows by `src/real.cyr`: about 2,000 lines, with its own naturals,
   because the stdlib's big integer is 256 bits wide.
 - An everyday expression costs 5–60 µs, and one that needs the last pass about
-  1 ms. A text written to be slow is stopped by the work limit (below) after about
-  2 s.
-- Each Evaluator that is used this way keeps its own arenas, about 100 KB and up
-  to ~1.6 MB for the heaviest text tried. They are made on first use and rewound,
-  not grown, by later evaluations.
+  1 ms, or several with Γ ([0006](0006-special-functions.md)). A text written to be
+  slow is stopped by the work limit (below) after about 2 s.
+- Each Evaluator that is used this way keeps its own arenas, about 100 KB for everyday
+  texts. They are made on first use and rewound, not grown, by later evaluations. The
+  heaviest text known, the `median` (from 2.10.0 also `min` and `max`) of 32 fractions of
+  nearly 6,800 bits, leaves 53 MB; this said ~1.6 MB until 2.10.0. Γ on the last pass
+  may leave 13 MB ([0006](0006-special-functions.md)).
 - Every new function needs both forms: one on f64s, and one on these numbers.
 - The reference that checks it (Python integers and MPFR at 12,000 bits) lives
   outside the repository; `tests/test_eval_exact.tcyr` pins its answers.

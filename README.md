@@ -17,9 +17,9 @@ math engine you can wrap any way you like, this is it.
 | Module | What it does |
 |--------|--------------|
 | [`core`](src/core.cyr)     | `Value` (Integer / Float / Fraction / Complex / Text), `Unit`, `UnitCategory` (19 categories), `Currency`, `ConversionResult` |
-| [`ntheory`](src/ntheory.cyr) | `is_prime` (deterministic Miller–Rabin), `next_prime` / `prev_prime`, `factor` / `totient` (Pollard–Brent rho past trial division), `mod_pow`, `mod_inverse`, `crt`, `jacobi`, `isqrt` / `iroot` / `is_perfect_power`, `mobius`, `num_divisors`, `sum_divisors`, `carmichael`, `primitive_root`, `abaco_binomial` (exact whenever the result fits in i64) |
+| [`ntheory`](src/ntheory.cyr) | `is_prime` (deterministic Miller–Rabin), `next_prime` / `prev_prime`, `factor` / `totient` (Pollard–Brent rho past trial division), `mod_pow`, `mod_inverse`, `crt`, `jacobi`, `isqrt` / `iroot` / `is_perfect_power`, `mobius`, `num_divisors`, `sum_divisors`, `carmichael`, `primitive_root`, `abaco_binomial` and `abaco_perm` (exact whenever the result fits in i64) |
 | [`dsp`](src/dsp.cyr)       | dB ↔ amplitude, MIDI ↔ frequency, envelope time constants, PolyBLEP, panning, crossfade, Hann / Hamming / Blackman / Kaiser / Nuttall / Blackman–Harris / flat-top / Bartlett / Tukey / Gaussian windows (symmetric, and periodic / DFT-even for STFT) with coherent gain, ENBW and scalloping loss, RBJ biquads (design, response, TDF-II processing), radix-2 FFT (complex and real, inverse, STFT frame, magnitude / power spectra), cubic / sinc interpolation, chromagram helpers, SIMD batch ops, samples ↔ ms, BPM ↔ Hz |
-| [`eval`](src/eval.cyr)     | Tokenizer + recursive-descent parser, 56 functions (those of one real number correctly rounded, the same bits on every target), variables, implicit multiplication, `%` operator, scientific notation, `eval_partial` for live-as-you-type feedback, `eval_exact` for the exact value rounded once, and where in the text an error is |
+| [`eval`](src/eval.cyr)     | Tokenizer + recursive-descent parser, 68 functions (those of real numbers correctly rounded, the same bits on every target), variables, implicit multiplication, `%` operator, scientific notation, `eval_partial` for live-as-you-type feedback, `eval_exact` for the exact value rounded once, and where in the text an error is |
 | [`real`](src/real.cyr)     | Internal: exact rationals and proven bounds under `eval_exact` |
 | [`units`](src/units.cyr)   | Built-in units in 19 categories with factors exact to the definition (NIST SP 811), O(1) hashmap lookup, reciprocal units (L/100km), pitch (semitones / cents / octaves), BPM via frequency |
 | [`ai`](src/ai.cyr)         | Natural-language parsing (`"convert 5 km to miles"`, `"what is 15% of 230"`), bounded calculation history with JSON save/load, currency cache + a live rates fetch: plaintext from a loopback server, or HTTPS when built with `-D ABACO_TLS` (opt-in, see below) |
@@ -61,7 +61,7 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "tagged",
 
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.9.1"
+tag = "2.10.0"
 modules = ["dist/abaco.cyr"]   # self-contained library bundle
 ```
 
@@ -107,7 +107,9 @@ fn main() {
 
 In an expression `a % b` is the floored modulo, with b's sign, and a `%` at the end or
 before `+ - * / % , )` is percent: `7 % 3` is 1, `50%` is 0.5. A negative b therefore
-needs parentheses: `7 % (-3)` is −2, but `7 % -3` is 7 % − 3 = −2.93.
+needs parentheses: `7 % (-3)` is −2, but `7 % -3` is 7 % − 3 = −2.93. `mod(7, -3)` is
+the same modulo without that trap. A sign belongs to its operand before `^` and `!`:
+`-2^2` is 4, and `-2.5!` is (−2.5)!.
 
 See [`programs/basic.cyr`](programs/basic.cyr) for a runnable end-to-end
 example.
@@ -176,15 +178,19 @@ Details and error codes: [`docs/guides/consuming-abaco.md`](docs/guides/consumin
 (the 2.4.12, 2.5.0 and 2.5.1 upgrade notes; 2.5.1 lists the TLS advisories that
 Cyrius 6.7.18 fixed).
 
-## Supported functions (56)
+## Supported functions (68)
 
-**Basic** `sqrt`, `abs`, `exp`, `sign`/`sgn`, `deg`, `rad`, `min`, `max`, `pow`, `gcd`, `lcm`, `factorial`, `n!`
+**Basic** `sqrt`, `cbrt`, `hypot(x, y)`, `abs`, `exp`, `sign`/`sgn`, `deg`, `rad`, `pow`, `mod(a, b)`, `min`, `max`, `clamp(x, lo, hi)`, `lerp(a, b, t)`, `gcd`, `lcm`, `factorial`, `n!`
 **Trig** `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`
 **Hyperbolic** `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
-**Logs** `log` (log10), `ln`, `log2`
+**Logs** `log(x)` / `log10` (base 10), `log(x, b)`, `ln`, `log2`
+**Special** `gamma`, `lgamma` (ln |Γ|), `erf`, `erfc`
 **Rounding** `ceil`, `floor`, `round`, `trunc`, `fract`
-**Statistical** `mean` / `avg`, `median`, `stddev` / `stdev`
-**Number theory** `isprime`, `nextprime`, `prevprime`, `totient`, `fibonacci` / `fib`, `binomial` / `choose`, `modinv`, `modpow`, `jacobi`, `mobius`, `numdiv`, `sigma`, `carmichael`, `isqrt`
+**Statistical** `mean` / `avg`, `median`, `stddev` / `stdev` (of a population), `svar`, `sstdev` (of a sample)
+**Number theory** `isprime`, `nextprime`, `prevprime`, `totient`, `fibonacci` / `fib`, `binomial` / `choose`, `perm(n, k)`, `modinv`, `modpow`, `jacobi`, `mobius`, `numdiv`, `sigma`, `carmichael`, `isqrt`
+
+`min`, `max`, `gcd`, `lcm`, `svar` and `sstdev` take 2 to 32 numbers, `mean`, `median`
+and `stddev` 1 to 32. `x!` is Γ(x + 1) for an x that is no integer: `0.5!` is √π/2.
 
 ## Unit categories (19)
 
@@ -220,7 +226,7 @@ headless, stable, and reusable.
 ## Status
 
 - **v2.0.0** — Rust → Cyrius port complete (breaking: not a Rust crate anymore)
-- 11 test suites, 5 fuzz harnesses (eval, ntheory, units, ai, dsp) and a benchmark
+- 12 test suites, 5 fuzz harnesses (eval, ntheory, units, ai, dsp) and a benchmark
   CSV trail (`bench-history.csv`). Current counts, version, binary size and
   consumers are in [`docs/development/state.md`](docs/development/state.md).
 

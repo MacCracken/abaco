@@ -15,3 +15,4 @@ instead.
 | [0003](0003-deterministic-miller-rabin.md) | Deterministic Miller–Rabin over a fixed witness set | Accepted |
 | [0004](0004-error-handling-defer-sakshi.md) | Error handling: enums-by-value; defer sakshi | Accepted |
 | [0005](0005-exact-evaluation.md) | Evaluate exactly beside `Evaluator_eval`, and refuse what cannot be decided | Accepted |
+| [0006](0006-special-functions.md) | Compute Γ, ln Γ, erf and erfc in abaco, correctly rounded | Accepted |
