@@ -144,6 +144,47 @@ The rows of `cbrt`, `eval_hypot` and `eval_lerp` time other arguments of the sam
 The 2.10.0 run in the CSV trail and in `bench-latest.md` was taken under the same load:
 rows whose code did not change read 1.6 times as slow at the median as in the run before.
 
+## 2.11.0 against 2.10.0
+
+User-mode instructions per call again, since the machine was as loaded:
+
+| Expression | 2.10.0 | 2.11.0 | |
+|---|---:|---:|---:|
+| `1` | 1,288 | 1,279 | −0.7 % |
+| `2+3` | 2,275 | 2,308 | +1.5 % |
+| `2 * 7 + 1` | 3,307 | 3,452 | +4.4 % |
+| ten numbers added | 10,098 | 10,464 | +3.6 % |
+| `2*3*4*5*6` | 5,023 | 5,462 | +8.7 % |
+| `(2+3)*4` | 4,016 | 4,106 | +2.2 % |
+| `((((1))))` | 4,596 | 4,367 | −5.0 % |
+| `5!` | 1,874 | 1,970 | +5.1 % |
+| `50%` | 1,695 | 1,778 | +4.9 % |
+| `2^10` | 4,257 | 4,219 | −0.9 % |
+| `min(3, 5)` | 5,064 | 5,087 | +0.5 % |
+| `sqrt(144) + sin(pi/2)` | 9,749 | 9,877 | +1.3 % |
+
+An operator of two sides waits in an array until its right side is known, where a
+product used to be formed in a loop of its own: about 100 instructions each. A
+parenthesis opens one stack frame less. The new expressions, with the best time of 12
+runs:
+
+| Row | Expression | Instructions | Time |
+|---|---|---:|---:|
+| `eval_hex` | `0xDEAD_BEEF` | 2,383 | 0.4 µs |
+| `eval_separators` | `1_234_567.891_011` | 2,748 | 0.4 µs |
+| `eval_compare` | `2 + 3 < 7` | 3,622 | 0.6 µs |
+| | `xor(12, 10)` | 5,294 | |
+| `eval_if` | `if(2 > 1, 3, 4)` | 6,705 | 1.2 µs |
+| `eval_bits` | `0xFF & 0x3C << 2 \| 1` | 7,018 | 1.3 µs |
+| `eval_logic` | `1 < 2 && not 3 == 4 \|\| 5 > 6` | 8,598 | 1.7 µs |
+| `eval_skipped` | `0 && 1+2+…+10` | 12,259 | 2.3 µs |
+| `exact_bits` | the same as `eval_bits`, exactly | | 6.9 µs |
+| `exact_compare` | `0.1 + 0.2 == 0.3`, exactly | | 9.1 µs |
+
+A side that is left out is still read, so `eval_skipped` costs what the sum would. The
+2.11.0 run in the CSV trail and in `bench-latest.md` was taken under load, like the one
+before it.
+
 ## Running
 
 ```bash

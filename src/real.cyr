@@ -56,9 +56,10 @@ enum XrState {
 
 # A number. A rational (BALL 0) is S * (N/D) * 2^E with N and D odd naturals
 # without a common factor and S -1, 0 or 1; D is 0 for 1. A ball (BALL 1) is
-# within RM * 2^RE of S * N * 2^E; its D is 0. _XR_FAROUT (BALL 2) is a value
-# past 2^(2^40) of sign S, and _XR_SPECIAL (BALL 3) an infinity of sign S, or a
-# NaN for S = 0; the arithmetic here takes neither, its callers handle both.
+# within RM * 2^RE of S * N * 2^E; its D is 0. _XR_FAROUT (BALL 2) is a value of
+# sign S that is not followed, because it or a step on the way to it was past
+# 2^(2^40 - 1), and _XR_SPECIAL (BALL 3) an infinity of sign S, or a NaN for S = 0;
+# the arithmetic here takes neither, its callers handle both.
 enum XrNum {
     _XN_BALL = 0;
     _XN_S = 8;
@@ -75,7 +76,7 @@ enum XrKind { _XR_RATIONAL; _XR_BALL; _XR_FAROUT; _XR_SPECIAL; }
 # positive.
 enum XrCode {
     _XR_RETRY = (0 - 1);       # more bits are needed
-    _XR_HUGE = (0 - 2);        # the value is past 2^(2^40 - 1), with a proven sign
+    _XR_HUGE = (0 - 2);        # a step was past 2^(2^40 - 1); the value's sign is proven
     _XR_NOMEM = (0 - 3);       # the allocator refused memory
     _XR_UNDECIDED = (0 - 4);   # more bits do not help
 }
@@ -951,13 +952,18 @@ fn _xr_rat(c, s, n, d, e) {
 # zero one binade later than a rational: a fraction's top may be one more than
 # its ball's, and a caller that has seen the fraction's sign relies on the ball
 # not to hold zero (through 2.9.0 sqrt(2^-1099511627775/5) divided by 0, and ln
-# of it never ended).
+# of it never ended). A ball that reaches past 2^(2^40) and may still be zero needs more
+# bits: through 2.10.0 its radius had no bound, and squared 24 times over it wrapped to
+# next to none.
 fn _xr_seen(c, v) {
     if (v == 0 || load64(c + _XC_CODE) != 0) { return 0; }
     var n = load64(v + _XN_N);
-    if (load64(n) == 0) { return v; }
     var rm = load64(v + _XN_RM);
     var re = load64(v + _XN_RE);
+    if (rm != 0 && re > _XR_FAR) {
+        if (_xr_past(v, _XR_FAR - 1) == 0) { return _xr_need(c); }
+    }
+    if (load64(n) == 0) { return v; }
     var top = _xr_top(v);
     if (top > _XR_FAR) {
         if (rm != 0 && _xr_past(v, _XR_FAR - 1) == 0) { return _xr_need(c); }
@@ -1224,12 +1230,16 @@ fn _xr_div(c, x, y) {
 # none: 2^-_XR_TINY of the smallest number met, and never when that is too small
 # to follow or the largest too large: the pass has no bits for more than
 # 2^_XR_TOP. Through 2.9.0 the largest was not looked at, and
-# floor((10^2100 - 1)/10^2100) was 1.
+# floor((10^2100 - 1)/10^2100) was 1. Nor when this pass has no bits for the two, because
+# those before had stopped short of them: the pass is then made again. Through 2.10.0
+# floor(sqrt(2)^2) + floor(sqrt(2)^2*((10^400 - 1)/10^400)) was 4.
 fn _xr_is_tiny(c, v) {
     if (load64(c + _XC_LAST) == 0) { return 0; }
     if (load64(v + _XN_RM) == 0) { return 1; }
     if (load64(c + _XC_TOP) > _XR_TOP) { return 0; }
     var low = load64(c + _XC_LOW);
+    # 100 bits are to spare, so that everyday numbers cost no pass more.
+    if (load64(c + _XC_PREC) + 100 < _XR_LAST + load64(c + _XC_TOP) - low) { return 0; }
     return low >= 0 - _XR_TOP && load64(v + _XN_RE) + 31 < low - _XR_TINY;
 }
 
@@ -2794,9 +2804,25 @@ fn _xr_from_f64(c, x) {
 # past 2^(2^40).
 fn _xr_other(c, kind, s) { return _xr_num(c, kind, s, _xr_nat(c, 0), 0, 0, 0, 0); }
 
+# The value of byte ch as a digit in `base`, 16 at most, or -1 when it is none.
+fn _digit_in(ch, base) {
+    var d = 0 - 1;
+    if (ch >= 48 && ch <= 57) { d = ch - 48; }
+    elif ((ch | 32) >= 97 && (ch | 32) <= 102) { d = (ch | 32) - 87; }
+    if (d >= base) { return 0 - 1; }
+    return d;
+}
+
+# 1 when byte i of the n at p is a `_` with a digit of `base` on either side: it is
+# there for the reader alone.
+fn _digit_gap(p, i, n, base) {
+    if (load8(p + i) != 95 || i == 0 || i + 1 >= n) { return 0; }
+    return _digit_in(load8(p + i - 1), base) >= 0 && _digit_in(load8(p + i + 1), base) >= 0;
+}
+
 # The decimal literal that starts at byte i of the n at p, one parse_number has
 # accepted: digits with at most one point and perhaps an exponent, which needs a
-# digit. Exact unless its digits or its power of ten are past what a rational
+# digit, and a `_` between any two digits. Exact unless its digits or its power of ten are past what a rational
 # holds: digits after the first _XR_DIGITS go into a radius.
 fn _xr_decimal(c, p, i, n) {
     # `a` takes seven digits at a time, in place: 28 limbs hold more than 230
@@ -2831,6 +2857,8 @@ fn _xr_decimal(c, p, i, n) {
                 if (point == 0) { after = after - 1; }
             }
             i = i + 1;
+        } elif (_digit_gap(p, i, n, 10) == 1) {
+            i = i + 1;
         } else {
             go = 0;
         }
@@ -2845,12 +2873,12 @@ fn _xr_decimal(c, p, i, n) {
         go = 1;
         while (go == 1 && i < n) {
             var d = load8(p + i) - 48;
-            if (d < 0 || d > 9) {
-                go = 0;
-            } else {
+            if (d >= 0 && d <= 9) {
                 if (ten < _XR_FAR) { ten = 10 * ten + d; }
-                i = i + 1;
+            } elif (_digit_gap(p, i, n, 10) == 0) {
+                go = 0;
             }
+            i = i + go;
         }
         if (minus) { ten = 0 - ten; }
     }

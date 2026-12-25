@@ -10,21 +10,6 @@
 > against an oracle that does not call the code under test, and has a bench row
 > before and after.
 
-## 2.11.0 — evaluator: literals and operators
-
-- [ ] **Integer literals** in base 16, 8 and 2 (`0x1F`, `0o17`, `0b1011`),
-      and `_` digit separators (`1_000_000`). Exact up to 2^53, and
-      `ABACO_ERR_MATH` past it. Today `0x10` reads as 0 · `x10` and fails
-      with `ABACO_ERR_UNKNOWN_VAR`.
-- [ ] **Comparison and logic**: `<`, `<=`, `>`, `>=`, `==`, `!=`, `&&`, `||`
-      and `not`, giving 1 or 0, plus `if(c, a, b)`. The tokenizer must tell
-      `!=` from the postfix `!`, and the precedence table goes in
-      `docs/architecture/`. Today `2 < 3` is `ABACO_ERR_PARSE`.
-- [ ] **Bitwise on exact integers**: `&`, `|`, `<<`, `>>` and `xor(a, b)`
-      (`^` stays power). Refused for a non-integer or for |x| ≥ 2^53.
-- [ ] **Fuzz**: `fuzz_eval`'s grammar gains every new token, and asserts
-      that precedence matches a reference parser written in the harness.
-
 ## 2.12.0 — evaluator: user-defined functions
 
 - [ ] **`Evaluator_define(e, "f(x, y) = x^2 + y")`** stores the token span

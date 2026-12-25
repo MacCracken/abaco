@@ -18,6 +18,7 @@
 
 - [x] Correctly rounded functions, the same bits on every target; `Evaluator_eval_exact`; `eval_err_at` / `eval_err_name`; refused allocations reported (2026-12-23, 2.9.0)
 - [x] Functions: Γ, ln Γ, erf, erfc, `cbrt`, `hypot`, `clamp`, `lerp`, `mod`, `perm`, `svar`, `sstdev`, `log(x, b)`, `min` / `max` / `gcd` / `lcm` of up to 32, x! for any x (2026-12-24, 2.10.0)
+- [x] Literals and operators: base 16, 8 and 2, `_` between digits, comparison, `&&` / `||` / `not` / `if`, bitwise on exact integers; `fuzz_eval` against a reference parser (2026-12-24, 2.11.0)
 
 ## Audio Unit Conversions
 

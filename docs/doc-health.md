@@ -6,7 +6,7 @@ type: state
 
 # Documentation Health — abaco
 
-> **Last refresh**: 2026-12-24 (2.10.0). Every document was last read in full in the
+> **Last refresh**: 2026-12-24 (2.11.0). Every document was last read in full in the
 > 2.9.1 audit.
 >
 > **Scope**: this repository: the `docs/` tree and the root documents. The vendored
@@ -17,7 +17,7 @@ shipped is in [`CHANGELOG.md`](../CHANGELOG.md), live figures are in
 [`development/state.md`](development/state.md), and open work is in
 [`development/roadmap.md`](development/roadmap.md).
 
-**47 markdown documents.** 27 current, 20 evergreen or dated (11 audits, 5 closed
+**50 markdown documents.** 29 current, 21 evergreen or dated (12 audits, 5 closed
 issues, the ADR template, two ADRs that only record a decision, the code of
 conduct), 0 stale.
 
@@ -25,33 +25,35 @@ conduct), 0 stale.
 
 | Document | Brought up to date | Notes |
 |---|---|---|
-| `README.md` | 2.10.0 | Dependency snippet: `scripts/version-bump.sh` |
-| `CHANGELOG.md` | 2.10.0 | Source of truth for changes |
+| `README.md` | 2.11.0 | Dependency snippet: `scripts/version-bump.sh` |
+| `CHANGELOG.md` | 2.11.0 | Source of truth for changes |
 | `CLAUDE.md` | 2.9.0 | Durable rules only |
 | `CONTRIBUTING.md` | 2.9.1 | |
-| `SECURITY.md` | 2.10.0 | Supported versions change with each minor |
-| `ROADMAP.md` | 2.10.0 | Completed work; the forward plan is `development/roadmap.md` |
-| `bench-latest.md` | 2.10.0 | Written by `scripts/bench-history.sh` |
+| `SECURITY.md` | 2.11.0 | Supported versions change with each minor |
+| `ROADMAP.md` | 2.11.0 | Completed work; the forward plan is `development/roadmap.md` |
+| `bench-latest.md` | 2.11.0 | Written by `scripts/bench-history.sh` |
 | `docs/README.md` | 2.8.0 | Index |
-| `docs/architecture.md` | 2.10.0 | Modules, data flow, error codes |
-| `docs/benchmarks.md` | 2.10.0 | |
-| `docs/development.md` | 2.10.0 | |
+| `docs/architecture.md` | 2.11.0 | Modules, data flow, error codes |
+| `docs/benchmarks.md` | 2.11.0 | |
+| `docs/development.md` | 2.11.0 | |
 | `docs/mcp-tools.md` | 2.4.12 | The functions it names were checked at 2.9.1 |
-| `docs/sources.md` | 2.10.0 | One entry per algorithm and constant |
-| `docs/doc-health.md` | 2.10.0 | This ledger |
-| `docs/guides/consuming-abaco.md` | 2.10.0 | An upgrade section per release that needs one |
-| `docs/development/roadmap.md` | 2.10.0 | Open work only |
-| `docs/development/state.md` | 2.10.0 | Every release |
-| `docs/architecture/README.md` | 2.3.4 | Index |
-| `docs/architecture/001-token-storage-layout.md` | 2.9.0 | |
-| `docs/architecture/002-expression-depth-bound.md` | 2.3.4 | |
+| `docs/sources.md` | 2.11.0 | One entry per algorithm and constant |
+| `docs/doc-health.md` | 2.11.0 | This ledger |
+| `docs/guides/consuming-abaco.md` | 2.11.0 | An upgrade section per release that needs one |
+| `docs/development/roadmap.md` | 2.11.0 | Open work only |
+| `docs/development/state.md` | 2.11.0 | Every release |
+| `docs/architecture/README.md` | 2.11.0 | Index |
+| `docs/architecture/001-token-storage-layout.md` | 2.11.0 | |
+| `docs/architecture/002-expression-depth-bound.md` | 2.11.0 | |
 | `docs/architecture/003-unit-registry-hashing.md` | 2.9.1 | |
 | `docs/architecture/004-miller-rabin-witness-bound.md` | 2.9.1 | |
-| `docs/adr/README.md` | 2.10.0 | Index |
+| `docs/architecture/005-operator-precedence.md` | 2.11.0 | A new operator goes into its table |
+| `docs/adr/README.md` | 2.11.0 | Index |
 | `docs/adr/0002-eval-pow-precision-fast-path.md` | 2.9.1 | Accepted, with updates |
 | `docs/adr/0003-deterministic-miller-rabin.md` | 2.9.1 | Accepted, with updates |
-| `docs/adr/0005-exact-evaluation.md` | 2.10.0 | Accepted, with updates |
+| `docs/adr/0005-exact-evaluation.md` | 2.11.0 | Accepted, with updates |
 | `docs/adr/0006-special-functions.md` | 2.10.0 | Accepted |
+| `docs/adr/0007-comparison-logic-and-bits.md` | 2.11.0 | Accepted |
 
 ## Evergreen and dated documents
 

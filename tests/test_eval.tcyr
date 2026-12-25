@@ -2049,8 +2049,8 @@ fn bytes3(a, b, c, rest) {
 # Through 2.4.8 the tokenizer skipped every byte it did not know and the
 # literal scanner took malformed numbers, so these answered with no error.
 fn test_input_validation() {
-    ev_err_is("2 & 3", ABACO_ERR_PARSE, "2 & 3 is a parse error");
-    ev_err_is("2&+3", ABACO_ERR_PARSE, "2&+3 is a parse error (was 5)");
+    ev_err_is("2 $ 3", ABACO_ERR_PARSE, "2 $ 3 is a parse error");
+    ev_err_is("2$+3", ABACO_ERR_PARSE, "2$+3 is a parse error (was 5)");
     ev_err_is("[2+3]*2", ABACO_ERR_PARSE, "[2+3]*2 is a parse error (was 8)");
     ev_err_is("sqrt(4)@", ABACO_ERR_PARSE, "a trailing @ is a parse error (was 2)");
     ev_err_is(bytes3(226, 136, 146, "5+3"), ABACO_ERR_PARSE, "U+2212 minus is a parse error (was 8)");

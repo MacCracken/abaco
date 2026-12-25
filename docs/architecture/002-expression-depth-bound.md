@@ -1,7 +1,7 @@
 # 002 — Expression recursion depth bound (`ABACO_MAX_DEPTH`)
 
-The recursive-descent parser in `src/eval.cyr` tracks nesting depth in the
-`Evaluator` struct (`depth` field, offset `+40`) and caps it.
+The parser in `src/eval.cyr` tracks nesting depth in the `Evaluator` struct (`depth`
+field, offset `+40`) and caps it.
 
 - `ABACO_MAX_DEPTH = 256`. **Every** recursive descent charges depth: a
   parenthesized group, a function-call argument list, a unary `+`/`-` sign, and
@@ -26,6 +26,9 @@ Consequences:
 
 - 256 is well above any human-written expression but low enough to stay within
   the stack. Don't raise it without re-checking stack headroom.
+- `not` and the operators of two sides but `^` charge nothing (2.11.0): one loop reads them,
+  in the frame of the parenthesis or argument they stand in
+  ([005](005-operator-precedence.md)), so `not not … x` is bounded by the token cap alone.
 - The bound is checked at recursion entry, so the rejection is deterministic.
   `test_unary_and_power_depth` pins 200 and 256 signs as accepted, 257 and 300
   as rejected — and asserts `eval_ntoks != 0` on each rejection, because the

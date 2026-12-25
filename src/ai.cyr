@@ -107,13 +107,11 @@ fn _nl_starts_with(s, prefix) {
     return 1;
 }
 
-# Parse the whole cstring as one decimal literal. Returns Ok(value) or Err(0).
-# Grammar: optional blanks, optional sign, digits with at most one '.' and at
-# least one digit, an optional e/E exponent with optional sign and 1+ digits,
-# then the end of the string. The value comes from the evaluator's
-# parse_number, so a literal means the same here as inside an expression
-# (correctly rounded); one that overflows to Inf is refused. The strictness is
-# load-bearing for the CWE-917 guard in _nl_try_percent_of.
+# Parse the whole cstring as one number: optional blanks, an optional sign, and one
+# literal of the evaluator's (`_literal`), so a literal means the same here as inside
+# an expression, up to the end of the string. Returns Ok(value) or Err(0), which is
+# also the answer for one that overflows to Inf. The strictness is load-bearing for
+# the CWE-917 guard in _nl_try_percent_of.
 fn _nl_parse_f64(s) {
     if (s == 0) { return Err(0); }
     var len = strlen(s);
@@ -124,30 +122,8 @@ fn _nl_parse_f64(s) {
         if (load8(s + i) == 45) { neg = 1; }
         i = i + 1;
     }
-    var start = i;
-    var digits = 0;
-    var dots = 0;
-    while (i < len) {
-        var c = load8(s + i);
-        if (c >= 48 && c <= 57) { digits = digits + 1; }
-        elif (c == 46) { dots = dots + 1; }
-        else { break; }
-        i = i + 1;
-    }
-    if (digits == 0 || dots > 1) { return Err(0); }
-    if (i < len && (load8(s + i) == 101 || load8(s + i) == 69)) {
-        i = i + 1;
-        if (i < len && (load8(s + i) == 43 || load8(s + i) == 45)) { i = i + 1; }
-        var edigits = 0;
-        while (i < len && load8(s + i) >= 48 && load8(s + i) <= 57) {
-            edigits = edigits + 1;
-            i = i + 1;
-        }
-        if (edigits == 0) { return Err(0); }
-    }
-    if (i != len) { return Err(0); }
-    var v, end = parse_number(s, start, len);
-    if (end != len) { return Err(0); }
+    var found, v, end = _literal(s, i, len);
+    if (found != 1 || end != len) { return Err(0); }
     if (_f64_is_finite(v) == 0) { return Err(0); }
     if (neg == 1) { v = f64_neg(v); }
     return Ok(v);
@@ -415,7 +391,8 @@ fn _nl_drop_final_punct(s) {
     return _nl_trim_simple(buf);
 }
 
-# Does s contain any char that hints at arithmetic?
+# Does s contain any char that hints at arithmetic? A lone `=` does not, for no
+# expression has one, nor does a `!`: "hello!".
 fn _nl_looks_numeric(s) {
     var len = strlen(s);
     var i = 0;
@@ -431,6 +408,13 @@ fn _nl_looks_numeric(s) {
         if (c == 40) { return 1; }  # (
         if (c == 41) { return 1; }  # )
         if (c == 46) { return 1; }  # .
+        if (c == 60) { return 1; }  # <
+        if (c == 62) { return 1; }  # >
+        if (c == 38) { return 1; }  # &
+        if (c == 124) { return 1; } # |
+        if (c == 61 && i > 0) {     # == !=
+            if (load8(s + i - 1) == 61 || load8(s + i - 1) == 33) { return 1; }
+        }
         i = i + 1;
     }
     return 0;
@@ -1309,6 +1293,19 @@ fn _ccy_strings_clean(d, len) {
     return 1;
 }
 
+# A rate as a server sent it: Ok(value) for one decimal literal, or Err(0). What people
+# may write in a sentence, 0x1F or 1_000, is no rate (JSON has no such numbers, but a
+# quoted one reaches this), and each of those holds a byte past '9' that is no e.
+fn _ccy_rate(s) {
+    var i = 0;
+    while (load8(s + i) != 0) {
+        var c = load8(s + i);
+        if (c > 57 && c != 101 && c != 69) { return Err(0); }
+        i = i + 1;
+    }
+    return _nl_parse_f64(s);
+}
+
 # Parse body into the cache: expected shape {"base":"USD","rates":{"EUR":0.92,...}}.
 # Returns 0 on success, AI_ERR_* on failure.
 fn _ccy_load_body(c, body, len) {
@@ -1368,7 +1365,7 @@ fn _ccy_load_body(c, body, len) {
         if (vbuf == 0) { return AI_ERR_CURRENCY; }
         memcpy(vbuf, vd + vs, vn - vs);
         store8(vbuf + vn - vs, 0);
-        var vt, rate_bits = _nl_parse_f64(vbuf);
+        var vt, rate_bits = _ccy_rate(vbuf);
         if (is_ok(vt) == 1) {
             if (_ccy_rate_plausible(rate_bits) == 1) {
                 var up = str_upper(kbuf);

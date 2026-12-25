@@ -17,9 +17,10 @@ abaco
 │                       SIMD batch ops, samples↔ms, BPM↔Hz
 ├── src/real.cyr      — Exact rationals and proven balls, rounded once
 │                       (internal: `_xr_*`)
-├── src/eval.cyr      — Tokenizer + recursive-descent parser,
-│                       Evaluator, 68 built-in functions, variables,
-│                       exact evaluation, error places
+├── src/eval.cyr      — Tokenizer + operator-precedence parser,
+│                       Evaluator, 70 built-in functions, comparison,
+│                       logic and bits, variables, exact evaluation,
+│                       error places
 ├── src/units.cyr     — UnitRegistry (vec + 2 hashmaps),
 │                       reg_add / reg_add_inv / reg_alias / reg_spelling,
 │                       UnitRegistry_find / _convert / _list
@@ -113,8 +114,8 @@ not have.
 2. Evaluator_eval             ▼
    (eval.cyr)
    a. tokenize()     -> Token stream
-   b. parse_expr()   -> recursive descent
-                       → parse_term → parse_power → parse_unary
+   b. parse_expr()   -> one loop over the operators of two sides
+                       → parse_power → parse_unary
                        → parse_primary → call_function
    c. dispatch fn name → sqrt, sin, etc.
                               │
@@ -124,7 +125,8 @@ not have.
 
 `Evaluator_eval_exact` runs step 2b over the exact numbers of `src/real.cyr`
 instead of f64s, at rising precision, and rounds once in step 3
-([ADR 0005](adr/0005-exact-evaluation.md)). After a failure `eval_err_at` is the
+([ADR 0005](adr/0005-exact-evaluation.md)). What binds tighter than what is in
+[architecture note 005](architecture/005-operator-precedence.md). After a failure `eval_err_at` is the
 byte of the text it is about and `eval_err_name` the name, if there is one.
 
 ## Error categories

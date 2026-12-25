@@ -5,6 +5,68 @@ All notable changes to Abaco will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.0] — 2026-12-24
+
+**Comparison, logic, `if`, the operators of bits, and integers in base 16, 8 and 2 in
+expressions.** In both evaluators, with one table of what binds tighter than what
+([note 005](docs/architecture/005-operator-precedence.md)). Why each means what
+it does, and what is refused, is in [ADR 0007](docs/adr/0007-comparison-logic-and-bits.md);
+what a caller may notice is in the
+[upgrade notes](docs/guides/consuming-abaco.md#2110--literals-and-operators-in-expressions).
+
+Suite 8845 → **18683** asserts in 13 files; fuzz 5/5 at 20,000 iterations and
+`fuzz_eval` at 500,000; fmt / lint / vet clean; aarch64 (qemu) green.
+
+### Added
+
+- **`<` `<=` `>` `>=` `==` `!=`**, 1 or 0. The exact evaluator compares the numbers:
+  `0.1 + 0.2 == 0.3` is 1 there and 0 in `Evaluator_eval`. A chain, `1 < x < 3`, is
+  `ABACO_ERR_PARSE` at its second operator and not C's (1 < x) < 3.
+- **`&&`, `||`, `not` and `if(c, a, b)`**. What does not decide is not evaluated:
+  `if(x != 0, 1/x, 0)` is 0 at 0. It is still read, so a misspelt name or a missing
+  argument in it is an error at once.
+- **`&`, `|`, `<<`, `>>` and `xor(a, b)`** on integers below 2^53 in size;
+  `ABACO_ERR_MATH` for anything else, for a negative count and for a `<<` past an i64.
+  Negative numbers are two's complement: `-1 & 255` is 255, `-41 >> 3` is −6. They bind
+  tighter than a comparison, so `x & 1 == 0` tests a bit.
+- **Integers in base 16, 8 and 2**: `0x1F`, `0o17`, `0b1011`, in either case, exact up to
+  2^53 and `ABACO_ERR_MATH` past it.
+- **`_` between the digits of any number**: `1_000_000`, `0xdead_beef`, `3.141_592`.
+- **`nl_parse` takes both** in a sentence, `5_000 km to mi`, and a text like `pi < e` for
+  a calculation. A fetched exchange rate is still a decimal number and nothing else.
+
+### Changed
+
+- **`0x10` is 16**, where it was 0 times a variable `x10`; likewise `0o` and `0b` before a
+  digit of their base, and `1_000`, which was 1 times a variable `_000`.
+- **`not` cannot name a variable** any more: `Evaluator_set_variable` returns −1.
+- **Sums and products are read by the loop that reads the new operators** instead of a
+  function for each, and `parse_term` is gone from the bundle. An expression with one
+  sum, product or percentage takes 1 to 5 % more instructions, a chain of products up to
+  9 % more, and one with neither from 5 % fewer to 2 % more. At 255 nested calls the stack
+  is 143 KB, from 139.
+
+### Fixed
+
+Two wrong values of `Evaluator_eval_exact` without an error, in 2.10.0 too:
+
+- **An equality beside a number past about 10^385 that only the last pass met** was
+  accepted at too few bits: `floor(sqrt(2)^2) + floor(sqrt(2)^2*((10^400-1)/10^400))` was
+  4 and is 3 ([ADR 0005](docs/adr/0005-exact-evaluation.md)).
+- **An error bound squared past the range of an i64** was taken for none: 24 nested
+  `svar(…, 0)` of a very large number not yet told from 0 were 0, and are
+  `ABACO_ERR_UNDECIDED`.
+
+### Checked
+
+- Two rounds of independent [review](docs/audit/2026-12-24-operators-audit.md), the second
+  of the first one's repairs and of every statement in the documents.
+- Over 900,000 random texts of 2.10.0's grammar have the same value, code and place in
+  both versions, but for the literals and names under "Changed".
+- `fuzz_eval` reads random expressions with a second parser, one function to a level, and
+  compares value and error in both evaluators. 500,000 more were compared with a parser
+  and fractions in Python, without a difference.
+
 ## [2.10.0] — 2026-12-24
 
 **More functions in expressions: Γ, erf, cube root, hypot, any logarithm, sample

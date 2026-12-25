@@ -1,0 +1,800 @@
+# abaco evaluator operator tests: integer literals and digit separators, comparison,
+# logic, `if` and the operators of bits, in both evaluators
+#
+# Expected values are small integers or were worked out in Python; none came from this
+# code, but for the rows of precedence, which compare a text with the same one in
+# parentheses.
+
+include "lib/syscalls.cyr"
+include "lib/alloc.cyr"
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/tagged.cyr"
+include "lib/hashmap.cyr"
+include "lib/fnptr.cyr"
+include "lib/assert.cyr"
+
+include "src/core.cyr"
+include "src/ntheory.cyr"
+include "src/dsp.cyr"
+include "src/eval.cyr"
+
+fn plain(e, text, want) {
+    var got = Evaluator_eval(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_NONE, text);
+    assert_eq(got, want, text);
+    return 0;
+}
+
+fn exactly(e, text, want) {
+    var got = Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_NONE, text);
+    assert_eq(got, want, text);
+    return 0;
+}
+
+fn both(e, text, want) {
+    plain(e, text, want);
+    exactly(e, text, want);
+    return 0;
+}
+
+# The integer n from both evaluators.
+fn gives(e, text, n) { return both(e, text, f64_from(n)); }
+
+# Every way to evaluate refuses the text with `code`, at the same byte.
+fn refused(e, text, code, at) {
+    Evaluator_eval(e, text);
+    assert_eq(eval_err(e), code, text);
+    assert_eq(eval_err_at(e), at, text);
+    var got = Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), code, text);
+    assert_eq(eval_err_at(e), at, text);
+    assert_eq(got, 0, text);
+    return 0;
+}
+
+fn undecided(e, text, at) {
+    Evaluator_eval_exact(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_UNDECIDED, text);
+    assert_eq(eval_err_at(e), at, text);
+    return 0;
+}
+
+fn evaluator() {
+    var e = Evaluator_new();
+    Evaluator_set_variable(e, "x", f64_from(7));
+    Evaluator_set_variable(e, "zero", 0);
+    Evaluator_set_variable(e, "minus0", 0x8000000000000000);
+    Evaluator_set_variable(e, "inf", 0x7FF0000000000000);
+    Evaluator_set_variable(e, "nan", 0x7FF8000000000000);
+    return e;
+}
+
+# ---- literals ----
+
+fn test_based_integers() {
+    var e = evaluator();
+    gives(e, "0x1F", 31);
+    gives(e, "0x1f", 31);
+    gives(e, "0XfF", 255);
+    gives(e, "0o17", 15);
+    gives(e, "0O17", 15);
+    gives(e, "0b1011", 11);
+    gives(e, "0B1011", 11);
+    gives(e, "0x0", 0);
+    gives(e, "0x123456789", 4886718345);
+    gives(e, "0xabcdef", 11259375);
+    gives(e, "0xABCDEF", 11259375);
+    gives(e, "0o01234567", 342391);
+    gives(e, "0x00000000000000000000000000000000000000000000000005", 5);
+    # inside an expression the exact evaluator reads the text again
+    gives(e, "0x1F+1", 32);
+    gives(e, "1+0o17*2", 31);
+    gives(e, "-0b11", 0 - 3);
+    gives(e, "2^0x0A", 1024);
+    gives(e, "0x5!", 120);
+    gives(e, "0xe+1", 15);                        # an e is a digit there, and no exponent
+    gives(e, "0x1e5", 485);
+    gives(e, "0x5e-324", 0 - 230);
+    gives(e, "max(0x10,0b11)", 16);
+    both(e, "0x1F+0.1", 0x403F19999999999A);
+    # multiplied as any number is
+    gives(e, "0x10(2)", 32);
+    gives(e, "0b11x", 21);
+    gives(e, "0b11 x", 21);
+    # up to 2^53, and not past it
+    both(e, "0x20000000000000", 0x4340000000000000);
+    both(e, "0o400000000000000000", 0x4340000000000000);
+    both(e, "0b100000000000000000000000000000000000000000000000000000", 0x4340000000000000);
+    both(e, "0x1FFFFFFFFFFFFF", 0x433FFFFFFFFFFFFF);
+    refused(e, "0x20000000000001", ABACO_ERR_MATH, 0);
+    refused(e, "0x40000000000000", ABACO_ERR_MATH, 0);
+    refused(e, "1+0xFFFFFFFFFFFFFFFF", ABACO_ERR_MATH, 2);
+    refused(e, "1+0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF", ABACO_ERR_MATH, 2);
+    refused(e, "0o400000000000000001", ABACO_ERR_MATH, 0);
+    refused(e, "3*0b100000000000000000000000000000000000000000000000000001", ABACO_ERR_MATH, 2);
+    assert_eq(eval_err_name(e), 0, "a literal has no name");
+    Evaluator_eval_partial(e, "0x20000000000001+");
+    assert_eq(eval_err(e), ABACO_ERR_MATH, "nor is it an unfinished text");
+    # two numbers side by side
+    refused(e, "0b12", ABACO_ERR_PARSE, 3);
+    refused(e, "0o18", ABACO_ERR_PARSE, 3);
+    refused(e, "0x1.8", ABACO_ERR_PARSE, 3);
+    refused(e, "1 0x1", ABACO_ERR_PARSE, 2);
+    var n, ok = tokenize("0x20000000000001", tok_alloc());
+    assert(n == 0 && ok == 0, "tokenize refuses what the evaluators do");
+    return 0;
+}
+
+# Without a digit of the base after the letter the 0 is a number by itself, times a
+# name, as it was before there were such literals.
+fn test_letters_after_zero() {
+    var e = evaluator();
+    gives(e, "0x", 0);
+    gives(e, "0x+1", 1);
+    refused(e, "0b", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "0b2", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "0o8", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "0xg", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "0x_1", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "0z1", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "00x10", ABACO_ERR_UNKNOWN_VAR, 2);
+    refused(e, "10x10", ABACO_ERR_UNKNOWN_VAR, 2);
+    refused(e, "0.x1", ABACO_ERR_UNKNOWN_VAR, 2);
+    Evaluator_set_variable(e, "x10", f64_from(3));
+    gives(e, "0x10", 16);
+    gives(e, "2x10", 6);
+    gives(e, "00x10", 0);
+    gives(e, "0 x10", 0);
+    return 0;
+}
+
+fn test_digit_separators() {
+    var e = evaluator();
+    gives(e, "1_000_000", 1000000);
+    gives(e, "1_000_000+1", 1000001);
+    gives(e, "1_0", 10);
+    gives(e, "0x1_F", 31);
+    gives(e, "0xdead_beef", 3735928559);
+    gives(e, "0b1010_1010", 170);
+    gives(e, "0o1_7", 15);
+    gives(e, "1e1_0", 10000000000);
+    gives(e, "1e+1_0+1", 10000000001);
+    gives(e, "0_1", 1);
+    both(e, "1_000.5e1_0", 0x42A232F0F1240000);
+    both(e, "3.141_592", 0x400921FAFC8B007A);
+    both(e, "3.1_4_1_5_9_2*1", 0x400921FAFC8B007A);
+    both(e, "123_456_789_012_345_678_901_234_567_890", 0x45F8EE90FF6C373E);
+    both(e, "123_456_789_012_345_678_901_234_567_890*1", 0x45F8EE90FF6C373E);
+    both(e, "0.000_000_000_000_000_000_012_345", 0x3BCD2618391E8A39);
+    both(e, "0.000_000_000_000_000_000_012_345*1", 0x3BCD2618391E8A39);
+    # beside a midpoint between two f64s the digits are read a third time
+    both(e, "1.000_000_000_000_000_111_022_302_462_515_654_042_363_166_809_082_031_25", 0x3FF0000000000000);
+    both(e, "1.000_000_000_000_000_111_022_302_462_515_654_042_363_166_809_082_031_25_0", 0x3FF0000000000000);
+    both(e, "1.000_000_000_000_000_111_022_302_462_515_654_042_363_166_809_082_031_25_1", 0x3FF0000000000001);
+    both(e, "1.000_000_000_000_000_111_022_302_462_515_654_042_363_166_809_082_031_24_9", 0x3FF0000000000000);
+    both(e, "0_1.000_000_000_000_000_111_022_302_462_515_654_042_363_166_809_082_031_25_1*1", 0x3FF0000000000001);
+    both(e, "9_4_4_4_7_3_2_9_6_5_7_3_9_2_9_1_4_7_5_9_6_8", 0x4480000000000000);
+    both(e, "9_4_4_4_7_3_2_9_6_5_7_3_9_2_9_1_4_7_5_9_6_8.0_0_0_0_1", 0x4480000000000001);
+    both(e, "9_444_732_965_739_291_475_968.000_01+0", 0x4480000000000001);
+    # one `_`, between two digits: any other begins a name, as before
+    Evaluator_set_variable(e, "_x", f64_from(3));
+    Evaluator_set_variable(e, "_", f64_from(5));
+    gives(e, "2_x", 6);
+    gives(e, "2_", 10);
+    gives(e, "1e2_x", 300);
+    refused(e, "1__0", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "1._5", ABACO_ERR_UNKNOWN_VAR, 2);
+    refused(e, "1_.5", ABACO_ERR_PARSE, 2);
+    refused(e, "1_e5", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "1e_5", ABACO_ERR_UNKNOWN_VAR, 1);
+    refused(e, "0x1__F", ABACO_ERR_UNKNOWN_VAR, 3);
+    refused(e, "0b1_2", ABACO_ERR_UNKNOWN_VAR, 3);
+    refused(e, "_1", ABACO_ERR_UNKNOWN_VAR, 0);
+    var v, end = parse_number("1_5", 1, 3);
+    assert_eq(end, 1, "no number begins with a separator");
+    return 0;
+}
+
+# ---- comparison ----
+
+# Every comparison of every two of these, in order but for the NaN. The two zeros are
+# one number.
+fn test_comparisons() {
+    var e = evaluator();
+    var v: i64[8];
+    v[0] = 0xFFF0000000000000;
+    v[1] = 0xC000000000000000;
+    v[2] = 0xBFE0000000000000;
+    v[3] = 0x8000000000000000;
+    v[4] = 0;
+    v[5] = 1;                                     # the smallest f64 above 0
+    v[6] = 0x7FEFFFFFFFFFFFFF;
+    v[7] = 0x7FF0000000000000;
+    var i = 0;
+    while (i < 8) {
+        var j = 0;
+        while (j < 8) {
+            var x = i;
+            var y = j;
+            if (x == 3) { x = 4; }
+            if (y == 3) { y = 4; }
+            Evaluator_set_variable(e, "a", v[i]);
+            Evaluator_set_variable(e, "b", v[j]);
+            gives(e, "a < b", x < y);
+            gives(e, "a <= b", x <= y);
+            gives(e, "a > b", x > y);
+            gives(e, "a >= b", x >= y);
+            gives(e, "a == b", x == y);
+            gives(e, "a != b", x != y);
+            j = j + 1;
+        }
+        Evaluator_set_variable(e, "a", v[i]);
+        gives(e, "a<nan", 0);
+        gives(e, "nan<=a", 0);
+        gives(e, "a>nan", 0);
+        gives(e, "nan>=a", 0);
+        gives(e, "a==nan", 0);
+        gives(e, "nan!=a", 1);
+        i = i + 1;
+    }
+    gives(e, "nan==nan", 0);
+    gives(e, "nan!=nan", 1);
+    return 0;
+}
+
+# In the exact evaluator the numbers are compared, not the f64s nearest to them.
+fn test_exact_comparisons() {
+    var e = evaluator();
+    exactly(e, "0.1+0.2 == 0.3", f64_from(1));
+    plain(e, "0.1+0.2 == 0.3", f64_from(0));
+    exactly(e, "0.1+0.2 > 0.3", f64_from(0));
+    plain(e, "0.1+0.2 > 0.3", f64_from(1));
+    exactly(e, "1/3*3 == 1", f64_from(1));
+    exactly(e, "1e16+1 > 1e16", f64_from(1));
+    plain(e, "1e16+1 > 1e16", f64_from(0));
+    exactly(e, "2^200+1 != 2^200", f64_from(1));
+    # what no pass tells apart is equal
+    exactly(e, "sqrt(2)^2 == 2", f64_from(1));
+    exactly(e, "sqrt(2)^2 != 2", f64_from(0));
+    exactly(e, "sqrt(2)^2 >= 2", f64_from(1));
+    exactly(e, "sqrt(2)^2 < 2", f64_from(0));
+    exactly(e, "sin(pi) == 0", f64_from(1));
+    exactly(e, "exp(1) == e", f64_from(1));
+    exactly(e, "sqrt(2)^2+1e-300 > 2", f64_from(1));
+    exactly(e, "pi == 355/113", f64_from(0));
+    exactly(e, "pi < 355/113", f64_from(1));
+    exactly(e, "22/7 > pi", f64_from(1));
+    # past 2^(2^40) only the side is known
+    exactly(e, "exp(1e14) > 1e300", f64_from(1));
+    exactly(e, "1e300 > exp(1e14)", f64_from(0));
+    exactly(e, "-exp(1e14) < 5", f64_from(1));
+    exactly(e, "exp(1e14) != -exp(1e14)", f64_from(1));
+    exactly(e, "exp(1e14) < inf", f64_from(1));
+    exactly(e, "-inf < -exp(1e14)", f64_from(1));
+    exactly(e, "exp(1e14) == nan", f64_from(0));
+    undecided(e, "1+(exp(1e14) == exp(1e13))", 13);
+    undecided(e, "-exp(1e14) < -exp(1e14)", 11);
+    # and a value may be far smaller than what was too large on the way to it: of stddev
+    # the square, of rad the product with pi
+    exactly(e, "stddev(0-2^(2^39-10), 2^(2^39-10)) == 2^(2^39-10)", f64_from(1));
+    undecided(e, "stddev(0-2^(2^39+10), 2^(2^39+10)) == 2^(2^39+10)", 35);
+    undecided(e, "2^(2^40-1) < stddev(0-2^(2^39+10), 2^(2^39+10))", 11);
+    undecided(e, "rad(2^(2^40-1)*1.875) > 2^(2^40-3)", 22);
+    undecided(e, "2^(2^40-1)*1.6 > 2^(2^40-1)*1.75", 15);
+    exactly(e, "stddev(0-2^(2^39+10), 2^(2^39+10)) > 2^(2^38-1)", f64_from(1));
+    # nor is a difference of numbers this large a small one because the first pass has
+    # not told it from 0
+    undecided(e, "(sqrt(2+1e-60)-sqrt(2))*1e300000000000*1e300000000000 < 1e400000000000", 54);
+    undecided(e, "cbrt((sqrt(2+1e-60)-sqrt(2))*1e300000000000*1e300000000000*1e300000000000) < 1e400000000000", 58);
+    # nor is it on the other side of 0 because the first pass has its centre there
+    undecided(e, "(sin(4)^2+cos(4)^2-1+3e-39)*2^(2^40-1) > stddev(0-2^(2^39+10), 2^(2^39+10))", 39);
+    undecided(e, "(atan(61)+atan(1/61)-pi/2+1e-45)*2^(2^40-1) < stddev(0-2^(2^39+10), 2^(2^39+10))", 44);
+    undecided(e, "(exp(9/7)/exp(34/9)-exp(9/7-34/9)-1e-60)*2^(2^40-1) < -stddev(0-2^(2^39+10), 2^(2^39+10))", 52);
+    exactly(e, "exp(1e14) > 0-2^(2^39)", f64_from(1));
+    exactly(e, "(sqrt(2+1e-60)-sqrt(2))*1e300000000000*1e30000000000 > -exp(1e14)", f64_from(1));
+    exactly(e, "exp(1e14) > 0", f64_from(1));
+    exactly(e, "exp(1e14) == 0", f64_from(0));
+    # a difference past it has a side all the same
+    exactly(e, "2^(2^40-1) > 0-2^(2^40-1)", f64_from(1));
+    return 0;
+}
+
+# 1 < x < 3 is refused: neither (1 < x) < 3, always 1, nor taken for 1 < x && x < 3.
+fn test_comparison_chains() {
+    var e = evaluator();
+    refused(e, "1 < 2 < 3", ABACO_ERR_PARSE, 6);
+    refused(e, "3>2>1", ABACO_ERR_PARSE, 3);
+    refused(e, "1==1==1", ABACO_ERR_PARSE, 4);
+    refused(e, "1<2!=3", ABACO_ERR_PARSE, 3);
+    refused(e, "1<2+3*4<3", ABACO_ERR_PARSE, 7);
+    refused(e, "0 && 1<2<3", ABACO_ERR_PARSE, 8);
+    refused(e, "not 1<2<3", ABACO_ERR_PARSE, 7);
+    refused(e, "1<1/0<3", ABACO_ERR_DIV_ZERO, 3);
+    refused(e, "max(1<2<3, 1)", ABACO_ERR_PARSE, 7);
+    refused(e, "(1<2<3)", ABACO_ERR_PARSE, 4);
+    refused(e, "1<2<", ABACO_ERR_PARSE, 3);
+    gives(e, "(1<2)<3", 1);
+    gives(e, "(3>2)>1", 0);
+    gives(e, "1<(2<3)", 0);
+    gives(e, "1<2 && 2<3", 1);
+    gives(e, "1<2 || 3<2 && 5<4", 1);
+    return 0;
+}
+
+fn test_operator_bytes() {
+    var e = evaluator();
+    gives(e, "5!=3", 1);                          # 5 != 3, and no factorial
+    gives(e, "5!=5", 0);
+    gives(e, "5! == 120", 1);
+    gives(e, "5!!=120", 0);                       # 5! != 120
+    gives(e, "3! !=6", 0);
+    refused(e, "5!==120", ABACO_ERR_PARSE, 3);
+    refused(e, "1=1", ABACO_ERR_PARSE, 1);
+    refused(e, "1===1", ABACO_ERR_PARSE, 3);
+    refused(e, "1=<2", ABACO_ERR_PARSE, 1);
+    refused(e, "1<>2", ABACO_ERR_PARSE, 2);
+    refused(e, "1<=>2", ABACO_ERR_PARSE, 3);
+    refused(e, "1< <2", ABACO_ERR_PARSE, 3);
+    refused(e, "1<<<2", ABACO_ERR_PARSE, 3);
+    refused(e, "1>>>2", ABACO_ERR_PARSE, 3);
+    refused(e, "1>>=2", ABACO_ERR_PARSE, 3);
+    refused(e, "1&&&2", ABACO_ERR_PARSE, 3);
+    refused(e, "1|||2", ABACO_ERR_PARSE, 3);
+    refused(e, "1& &2", ABACO_ERR_PARSE, 3);
+    refused(e, "~1", ABACO_ERR_PARSE, 0);
+    refused(e, "1=", ABACO_ERR_PARSE, 1);
+    refused(e, "1<", ABACO_ERR_INVALID, 2);
+    refused(e, "1<<", ABACO_ERR_INVALID, 3);
+    refused(e, "1!=", ABACO_ERR_INVALID, 3);
+    refused(e, "<1", ABACO_ERR_PARSE, 0);
+    refused(e, "&&1", ABACO_ERR_PARSE, 0);
+    return 0;
+}
+
+# ---- logic ----
+
+fn test_logic() {
+    var e = evaluator();
+    gives(e, "0 && 0", 0);
+    gives(e, "0 && 1", 0);
+    gives(e, "1 && 0", 0);
+    gives(e, "1 && 1", 1);
+    gives(e, "0 || 0", 0);
+    gives(e, "0 || 1", 1);
+    gives(e, "1 || 0", 1);
+    gives(e, "1 || 1", 1);
+    gives(e, "not 0", 1);
+    gives(e, "not 1", 0);
+    # anything but 0 holds, and the answer is 1
+    gives(e, "3 && 0.5", 1);
+    gives(e, "0 || 0-7", 1);
+    gives(e, "not 0.5", 0);
+    gives(e, "not not 5", 1);
+    gives(e, "not not not 5", 0);
+    gives(e, "not minus0", 1);
+    gives(e, "zero || minus0", 0);
+    gives(e, "nan && 1", 1);                      # as nan != 0
+    gives(e, "not nan", 0);
+    gives(e, "0-inf && inf", 1);
+    exactly(e, "not sin(pi)", f64_from(1));
+    exactly(e, "sqrt(2)^2-2 || 0", f64_from(0));
+    exactly(e, "exp(1e14) && 1", f64_from(1));
+    undecided(e, "1+(1 && exp(0-1e14))", 5);
+    undecided(e, "1+(exp(0-1e14) || 0)", 15);
+    undecided(e, "not exp(0-1e14)", 0);
+    return 0;
+}
+
+# The right side is not evaluated when the left one decides, but it still has to be
+# an expression of known names.
+fn test_short_circuit() {
+    var e = evaluator();
+    gives(e, "0 && 1/0", 0);
+    gives(e, "1 || 1/0", 1);
+    gives(e, "zero != 0 && 1/zero > 2", 0);
+    gives(e, "zero == 0 || 1/zero > 2", 1);
+    gives(e, "0 && 171!", 0);
+    gives(e, "0 && gcd(0.5, 1)", 0);
+    gives(e, "0 && (1.5 & 1)", 0);
+    gives(e, "0 && 5 % 0", 0);
+    gives(e, "0 && -(1/0)^(1/0)!%", 0);
+    gives(e, "0 && not 1/0", 0);
+    gives(e, "0 && (1 || 1/0 && 1/0)", 0);
+    gives(e, "0 && 1/0 && 1/0", 0);
+    gives(e, "1 || 1/0 || 1/0", 1);
+    gives(e, "0 && 1/0 || 3", 1);
+    gives(e, "1 || 1/0 && 1/0", 1);
+    gives(e, "0 && if(1/0, 1/0, 1/0)", 0);
+    gives(e, "(0 && 1/0) + 5", 5);
+    exactly(e, "0 && exp(1e14)-exp(1e14)", f64_from(0));
+    refused(e, "1 && 1/0", ABACO_ERR_DIV_ZERO, 6);
+    refused(e, "0 || 1/0", ABACO_ERR_DIV_ZERO, 6);
+    refused(e, "1/0 && 0", ABACO_ERR_DIV_ZERO, 1);
+    refused(e, "(0 && 1/0) + 1/0", ABACO_ERR_DIV_ZERO, 14);
+    refused(e, "0 && 1/0 || 1/0", ABACO_ERR_DIV_ZERO, 13);
+    refused(e, "0 && foo", ABACO_ERR_UNKNOWN_VAR, 5);
+    refused(e, "1 || foo(1)", ABACO_ERR_UNKNOWN_FN, 5);
+    refused(e, "0 && max(1)", ABACO_ERR_ARITY, 5);
+    refused(e, "0 && (1", ABACO_ERR_PARSE, 7);
+    refused(e, "0 && ", ABACO_ERR_INVALID, 5);
+    refused(e, "0 && )", ABACO_ERR_PARSE, 5);
+    refused(e, "0 && 0x20000000000001", ABACO_ERR_MATH, 5);
+    # what is around an error is given a 0, and no waiting side
+    refused(e, "-(not 2.5 & 1)", ABACO_ERR_MATH, 10);
+    refused(e, "-(1 && 2.5 & 1)!", ABACO_ERR_MATH, 11);
+    # an error inside such a side is forgotten with the evaluation it ended
+    refused(e, "0 && (0 && foo)", ABACO_ERR_UNKNOWN_VAR, 11);
+    refused(e, "1/0", ABACO_ERR_DIV_ZERO, 1);
+    gives(e, "2+3", 5);
+    return 0;
+}
+
+fn test_not_is_no_name() {
+    var e = evaluator();
+    assert_eq(Evaluator_set_variable(e, "not", f64_from(3)), 0 - 1, "no variable is called not");
+    assert_eq(Evaluator_set_variable(e, "nota", f64_from(3)), 0, "nota is one");
+    assert_eq(Evaluator_set_variable(e, "xor", f64_from(4)), 0, "and so is a function's name");
+    assert_eq(Evaluator_set_variable(e, "if", f64_from(5)), 0, "and `if`");
+    gives(e, "nota + xor + if", 12);
+    gives(e, "xor(xor, if)", 1);
+    refused(e, "Not 1", ABACO_ERR_UNKNOWN_VAR, 0);
+    refused(e, "not", ABACO_ERR_INVALID, 3);
+    # it takes what is on its right, and has no place on the right of what binds tighter
+    refused(e, "2 not 3", ABACO_ERR_PARSE, 2);
+    refused(e, "2 not", ABACO_ERR_PARSE, 2);
+    refused(e, "(2)not 3", ABACO_ERR_PARSE, 3);
+    refused(e, "1 + not 0", ABACO_ERR_PARSE, 4);
+    refused(e, "1 < not 0", ABACO_ERR_PARSE, 4);
+    refused(e, "5 % not 0", ABACO_ERR_PARSE, 4);
+    refused(e, "5 & not 0", ABACO_ERR_PARSE, 4);
+    refused(e, "-not 0", ABACO_ERR_PARSE, 1);
+    refused(e, "2^not 0", ABACO_ERR_PARSE, 2);
+    refused(e, "not + not 1", ABACO_ERR_PARSE, 6);
+    gives(e, "1 + (not 0)", 2);
+    gives(e, "max(not 0, not 1)", 1);
+    # 900 of them take no stack
+    var s = alloc(4000);
+    var i = 0;
+    while (i < 900) { memcpy(s + 4 * i, "not ", 4); i = i + 1; }
+    memcpy(s + 3600, "5", 2);
+    gives(e, s, 1);
+    memcpy(s + 3600, "not 5", 6);
+    gives(e, s, 0);
+    return 0;
+}
+
+fn test_if() {
+    var e = evaluator();
+    gives(e, "if(1, 2, 3)", 2);
+    gives(e, "if(0, 2, 3)", 3);
+    gives(e, "if(minus0, 2, 3)", 3);
+    gives(e, "if(nan, 2, 3)", 2);
+    gives(e, "if(0.1, 2, 3)", 2);
+    gives(e, "if(x > 5, x*2, x/2)", 14);
+    gives(e, "if(x < 5, x*2, x-2)", 5);
+    gives(e, "1+if(1, 2, 3)*4", 9);
+    gives(e, "-if(1, 2, 3)", 0 - 2);
+    gives(e, "2if(1, 2, 3)", 4);
+    gives(e, "if(1, 2, 3)!", 2);
+    gives(e, "if(1, 0, 1) || if(0, 0, 1)", 1);
+    # only the chosen branch is evaluated
+    gives(e, "if(zero != 0, 1/zero, 9)", 9);
+    gives(e, "if(zero == 0, 9, 1/zero)", 9);
+    gives(e, "if(1, 9, 171!)", 9);
+    gives(e, "if(0, gcd(0.5, 1), 9)", 9);
+    gives(e, "if(0, if(1/0, 1/0, 1/0), if(1, 9, 1/0))", 9);
+    gives(e, "if(1, if(0, 1/0, 8), if(1, 1/0, 1/0))", 8);
+    gives(e, "max(if(0, 1/0, 1), if(1, 2, 1/0), 0)", 2);
+    exactly(e, "if(sin(pi) == 0, 1, 2)", f64_from(1));
+    exactly(e, "if(0, exp(1e14)-exp(1e14), 0.1)", 0x3FB999999999999A);
+    exactly(e, "if(1, 0.1, 1)+if(1, 0.2, 1)", 0x3FD3333333333333);
+    plain(e, "if(1, 0.1, 1)+if(1, 0.2, 1)", 0x3FD3333333333334);
+    both(e, "if(1, inf, 1)", 0x7FF0000000000000);
+    both(e, "if(0, 1, nan)", 0x7FF8000000000000);
+    refused(e, "if(1, 1/0, 2)", ABACO_ERR_DIV_ZERO, 7);
+    refused(e, "if(0, 2, 1/0)", ABACO_ERR_DIV_ZERO, 10);
+    refused(e, "if(1/0, 2, 3)", ABACO_ERR_DIV_ZERO, 4);
+    refused(e, "if(0, 1/0, 2)+1/0", ABACO_ERR_DIV_ZERO, 15);
+    # what is not chosen has to be well formed, and its names known
+    refused(e, "if(1, 2, foo)", ABACO_ERR_UNKNOWN_VAR, 9);
+    refused(e, "if(0, foo(1), 2)", ABACO_ERR_UNKNOWN_FN, 6);
+    refused(e, "if(0, sin(1, 2), 2)", ABACO_ERR_ARITY, 6);
+    refused(e, "if(1, 2, 3+)", ABACO_ERR_PARSE, 11);
+    refused(e, "if(1, 2, 3 4)", ABACO_ERR_PARSE, 11);
+    refused(e, "1+if()", ABACO_ERR_ARITY, 2);
+    refused(e, "1+if(1)", ABACO_ERR_ARITY, 2);
+    refused(e, "1+if(1, 2)", ABACO_ERR_ARITY, 2);
+    refused(e, "1+if(0, 1/0)", ABACO_ERR_ARITY, 2);
+    refused(e, "1+if(1, 2, 3, 1/0)", ABACO_ERR_ARITY, 2);
+    refused(e, "1+if(1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9,0,1,2,3,4,5,6,7,8,9,0,1,2,3)", ABACO_ERR_ARITY, 2);
+    undecided(e, "1+if(exp(0-1e14), 2, 3)", 2);
+    assert_streq(eval_err_name(e), "if", "the condition is the call's own");
+    # a caller of call_function has evaluated all three
+    var args: i64[3];
+    args[0] = f64_from(0);
+    args[1] = f64_from(5);
+    args[2] = f64_from(6);
+    assert_eq(call_function(e, "if", &args, 3), f64_from(6), "if by call_function, 0");
+    args[0] = 0x7FF8000000000000;
+    assert_eq(call_function(e, "if", &args, 3), f64_from(5), "if by call_function, NaN");
+    return 0;
+}
+
+# ---- bits ----
+
+fn test_bits() {
+    var e = evaluator();
+    gives(e, "12 & 10", 8);
+    gives(e, "12 | 10", 14);
+    gives(e, "xor(12, 10)", 6);
+    gives(e, "0xFF & 0x0F", 15);
+    gives(e, "0 | 0", 0);
+    gives(e, "2^10 | 1", 1025);                   # `^` is the power
+    # two's complement, with ones without end before a negative number
+    gives(e, "-1 & 255", 255);
+    gives(e, "-6 & -4", 0 - 8);
+    gives(e, "-6 | 3", 0 - 5);
+    gives(e, "xor(-6, 3)", 0 - 7);
+    gives(e, "xor(-1, -1)", 0);
+    gives(e, "minus0 | 0", 0);
+    gives(e, "1 << 0", 1);
+    gives(e, "5 << 3", 40);
+    gives(e, "-5 << 3", 0 - 40);
+    gives(e, "40 >> 3", 5);
+    gives(e, "47 >> 3", 5);
+    gives(e, "-40 >> 3", 0 - 5);
+    gives(e, "-41 >> 3", 0 - 6);                  # rounded down
+    gives(e, "1 >> 1", 0);
+    gives(e, "-1 >> 1", 0 - 1);
+    gives(e, "5 >> 64", 0);
+    gives(e, "-5 >> 1e15", 0 - 1);
+    gives(e, "0 << 1e15", 0);
+    # operands below 2^53 in size, results in i64
+    both(e, "2^53-1 | 0", 0x433FFFFFFFFFFFFF);
+    both(e, "1-2^53 | 0", 0xC33FFFFFFFFFFFFF);
+    both(e, "1-2^53 & -2", 0xC340000000000000);
+    both(e, "1 << 62", 0x43D0000000000000);
+    both(e, "-1 << 63", 0xC3E0000000000000);
+    both(e, "2^53-1 << 10", 0x43DFFFFFFFFFFFFF);
+    refused(e, "2^53 & 1", ABACO_ERR_MATH, 5);
+    refused(e, "1 & 2^53", ABACO_ERR_MATH, 2);
+    refused(e, "-(2^53) | 1", ABACO_ERR_MATH, 8);
+    refused(e, "1e300 | 1", ABACO_ERR_MATH, 6);
+    refused(e, "1 << 63", ABACO_ERR_MATH, 2);
+    refused(e, "1 << 64", ABACO_ERR_MATH, 2);
+    refused(e, "3 << 62", ABACO_ERR_MATH, 2);
+    refused(e, "-3 << 62", ABACO_ERR_MATH, 3);
+    refused(e, "1 << 1e15", ABACO_ERR_MATH, 2);
+    refused(e, "2^53-1 << 11", ABACO_ERR_MATH, 7);
+    refused(e, "1 << -1", ABACO_ERR_MATH, 2);
+    refused(e, "1 >> -1", ABACO_ERR_MATH, 2);
+    refused(e, "0 << -1", ABACO_ERR_MATH, 2);
+    refused(e, "1 << 60 >> 58", ABACO_ERR_MATH, 8);
+    refused(e, "2.5 & 1", ABACO_ERR_MATH, 4);
+    refused(e, "1 | 2.5", ABACO_ERR_MATH, 2);
+    refused(e, "1 << 0.5", ABACO_ERR_MATH, 2);
+    refused(e, "inf & 1", ABACO_ERR_MATH, 4);
+    refused(e, "1 & nan", ABACO_ERR_MATH, 2);
+    refused(e, "1+xor(2.5, 1)", ABACO_ERR_MATH, 2);
+    assert_streq(eval_err_name(e), "xor", "xor is about its name");
+    refused(e, "xor(1, inf)", ABACO_ERR_MATH, 0);
+    refused(e, "xor(2^53, 1)", ABACO_ERR_MATH, 0);
+    refused(e, "xor(1)", ABACO_ERR_ARITY, 0);
+    refused(e, "xor(1, 2, 3)", ABACO_ERR_ARITY, 0);
+    # an exact integer is one however it was reached
+    exactly(e, "0.1*30 | 4", f64_from(7));
+    exactly(e, "(0.1+0.2)*10 | 4", f64_from(7));
+    exactly(e, "sqrt(2)^2 << 3", f64_from(16));
+    exactly(e, "xor(exp(ln(8)), 1)", f64_from(9));
+    refused(e, "exp(40) & 1", ABACO_ERR_MATH, 8);
+    refused(e, "exp(1e14) | 1", ABACO_ERR_MATH, 10);
+    refused(e, "xor(1, -exp(1e14))", ABACO_ERR_MATH, 0);
+    return 0;
+}
+
+# x & y, x | y, xor, and the shifts against the machine's own, over numbers of every
+# length and sign.
+fn test_bits_table() {
+    var e = evaluator();
+    var i = 0;
+    var s = 88172645463325252;
+    while (i < 300) {
+        s = s ^ (s << 13);
+        s = s ^ (s >> 7);
+        s = s ^ (s << 17);
+        var x = s >>> (11 + i % 53);
+        var y = (s * 6364136223846793005) >>> (11 + (i * 7) % 53);
+        var k = i % 70;
+        if (x > 0 - 9007199254740992 && y > 0 - 9007199254740992) {
+            Evaluator_set_variable(e, "a", f64_from(x));
+            Evaluator_set_variable(e, "b", f64_from(y));
+            Evaluator_set_variable(e, "k", f64_from(k));
+            gives(e, "a & b", x & y);
+            gives(e, "a | b", x | y);
+            gives(e, "xor(a, b)", x ^ y);
+            gives(e, "(a & b) + (a | b) == a + b", 1);
+            gives(e, "a >> k == floor(a/2^k)", 1);
+            if (k < 10) { gives(e, "a << k == a*2^k", 1); }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# ---- precedence ----
+
+# Each text is the one beside it, with the parentheses that the levels stand for.
+fn same(e, text, full) {
+    var want = Evaluator_eval(e, full);
+    assert_eq(eval_err(e), ABACO_ERR_NONE, full);
+    both(e, text, want);
+    exactly(e, full, want);
+    return 0;
+}
+
+fn test_precedence() {
+    var e = evaluator();
+    # from the tightest to the loosest
+    gives(e, "7 & 3 * 2 + 1", 7);                 # 7 & ((3*2) + 1)
+    same(e, "1 << 2 + 3", "1 << (2 + 3)");
+    same(e, "1 + 2 << 3", "(1 + 2) << 3");
+    same(e, "1 << 2 * 3", "1 << (2 * 3)");
+    same(e, "6 & 1 << 2", "6 & (1 << 2)");
+    same(e, "1 << 3 & 6", "(1 << 3) & 6");
+    same(e, "8 | 6 & 3", "8 | (6 & 3)");
+    same(e, "6 & 3 | 8", "(6 & 3) | 8");
+    same(e, "4 | 1 < 6", "(4 | 1) < 6");
+    same(e, "6 == 4 | 2", "6 == (4 | 2)");
+    same(e, "6 & 1 == 0", "(6 & 1) == 0");        # not C's 6 & (1 == 0)
+    same(e, "5 == 2 + 3", "5 == (2 + 3)");
+    same(e, "1 < 2 && 5 > 4", "(1 < 2) && (5 > 4)");
+    same(e, "not 1 == 2", "not (1 == 2)");
+    same(e, "not 5 & 0", "not (5 & 0)");
+    same(e, "not 0 && 0", "(not 0) && 0");
+    same(e, "0 && not 0", "0 && (not 0)");
+    same(e, "1 || 0 && 0", "1 || (0 && 0)");
+    same(e, "0 && 0 || 1", "(0 && 0) || 1");
+    same(e, "not 0 || 1 && 0", "(not 0) || (1 && 0)");
+    gives(e, "not(0) + 1", 0);                    # not ((0) + 1), as in Python
+    gives(e, "not(5) == 1", 1);                   # not ((5) == 1)
+    # from left to right within a level
+    same(e, "64 >> 3 >> 1", "(64 >> 3) >> 1");
+    same(e, "64 >> 3 << 1", "(64 >> 3) << 1");
+    same(e, "10 - 4 - 3", "(10 - 4) - 3");
+    same(e, "64 / 4 / 2", "(64 / 4) / 2");
+    same(e, "2 ^ 3 ^ 2", "2 ^ (3 ^ 2)");
+    # a level of each kind, up and down again
+    same(e, "0 || 1 && not 2 == 3 | 4 & 5 << 7 - 6 * 1", "0 || (1 && (not (2 == (3 | (4 & (5 << 7 - 6*1))))))");
+    same(e, "2 * 3 - 5 << 3 & 12 | 1 > 8 && 0 || 7", "(((((((2*3) - 5) << 3) & 12) | 1) > 8) && 0) || 7");
+    # the signs, `!`, `%` and `^` bind as they did
+    same(e, "-2 ^ 2", "(-2) ^ 2");
+    same(e, "2 < -1", "2 < (-1)");
+    same(e, "3! < 7", "(3!) < 7");
+    same(e, "50% < 1", "(50%) < 1");
+    same(e, "50% == 0.5", "(50%) == 0.5");
+    same(e, "200% << 1", "(200%) << 1");
+    same(e, "200% & 3", "(200%) & 3");
+    same(e, "50% && 0", "(50%) && 0");
+    same(e, "7 % 4 == 3", "(7 % 4) == 3");
+    refused(e, "5%!", ABACO_ERR_PARSE, 2);
+    refused(e, "exp(1e14)%!", ABACO_ERR_PARSE, 10);     # and not UNDECIDED at the `%`
+    same(e, "2 * 50% + 1", "((2 * 50)%) + 1");
+    same(e, "1 << 2(3)", "1 << (2 * 3)");
+    # 250 of them inside each other
+    var text = alloc(2000);
+    var i = 0;
+    while (i < 250) {
+        memcpy(text + 4 * i, "0||(", 4);
+        store8(text + 1001 + i, 41);
+        i = i + 1;
+    }
+    store8(text + 1000, 55);
+    store8(text + 1251, 0);
+    assert_eq(Evaluator_eval(e, text), f64_from(1), "250 levels of parentheses");
+    assert_eq(eval_err(e), ABACO_ERR_NONE, "and no error");
+    assert_eq(Evaluator_eval_exact(e, text), f64_from(1), "250 levels, exactly");
+    return 0;
+}
+
+# ---- while a text is typed ----
+
+fn partial(e, text, want) {
+    var got = Evaluator_eval_partial(e, text);
+    assert_eq(eval_err(e), ABACO_ERR_NONE, text);
+    assert_eq(got, f64_from(want), text);
+    return 0;
+}
+
+# A condition must not make the numbers after it less exact: the passes before the last
+# end at `sin(pi) == 0`, and so the last is the first to meet 10^400.
+fn test_large_numbers_after_a_condition() {
+    var e = evaluator();
+    exactly(e, "sqrt(2)^2*((10^400+1)/10^400) == 2", f64_from(0));
+    exactly(e, "sqrt(2)^2 == 2 && sqrt(2)^2*((10^400+1)/10^400) == 2", f64_from(0));
+    exactly(e, "sin(pi) == 0 && (1e395+1)/1e395*sqrt(2)^2 > 2", f64_from(1));
+    exactly(e, "if(sin(pi) == 0, floor(sqrt(2)^2*((10^400-1)/10^400)), 9)", f64_from(1));
+    exactly(e, "if(sin(pi) == 0, (1+2^-53)*sqrt(2)^2/2*((10^400+1)/10^400), 0)", 0x3FF0000000000001);
+    exactly(e, "sin(pi) == 0 && 10^400 > 1", f64_from(1));
+    # nor the bits for a large number stand in for those of a small one
+    exactly(e, "1e400*sin(pi) == 0 && sqrt(2)^2*((10^400+10^-400)/10^400) == 2", f64_from(0));
+    return 0;
+}
+
+fn test_partial() {
+    var e = evaluator();
+    partial(e, "2 <", 2);
+    partial(e, "2 < 3", 1);
+    partial(e, "5 !=", 5);
+    partial(e, "6 &", 6);
+    partial(e, "6 &&", 6);
+    partial(e, "6 && not", 6);
+    partial(e, "1 << 4 |", 16);
+    partial(e, "2+3 >= (", 5);
+    partial(e, "2+if(x > 5, 1", 2);               # the call is one argument short
+    partial(e, "2+if(x > 5, 1, 4", 3);
+    partial(e, "0 && (1/0", 0);
+    Evaluator_eval_partial(e, "1 && 1/0");
+    assert_eq(eval_err(e), ABACO_ERR_DIV_ZERO, "an error is one");
+    Evaluator_eval_partial(e, "1 < 2 < 3");
+    assert_eq(eval_err(e), ABACO_ERR_PARSE, "and a chain is no unfinished text");
+    Evaluator_eval_partial(e, "1<2<(");
+    assert_eq(eval_err(e), ABACO_ERR_PARSE, "nor is the start of one");
+    Evaluator_eval_partial(e, "1 < 2 ==");
+    assert_eq(eval_err(e), ABACO_ERR_PARSE, "1 < 2 ==");
+    # but 1 < 2 << 3 is no chain, and begins like one
+    partial(e, "1 < 2 <", 1);
+    partial(e, "8 > 3 >", 1);
+    partial(e, "0 && 1 < 2 <", 0);
+    partial(e, "(1 < 2 <", 1);
+    Evaluator_eval_partial(e, "1 < 2 < ");
+    assert_eq(eval_err(e), ABACO_ERR_PARSE, "a blank ends the operator");
+    assert_eq(eval_err_at(e), 6, "1 < 2 < ");
+    Evaluator_eval_partial(e, "1 < 2 >");
+    assert_eq(eval_err(e), ABACO_ERR_NONE, "1 < 2 >> 1 is 1 < 1");
+    Evaluator_eval(e, "1 < 2 <");
+    assert_eq(eval_err(e), ABACO_ERR_PARSE, "and none of it is an expression");
+    Evaluator_eval_partial(e, "not");
+    assert_eq(eval_err(e), ABACO_ERR_INVALID, "nor is there anything before `not`");
+    return 0;
+}
+
+fn test_value_of_a_comparison() {
+    var e = evaluator();
+    var v = Evaluator_eval_value(e, "2 < 3");
+    assert_eq(eval_err(e), ABACO_ERR_NONE, "2 < 3");
+    assert_eq(Value_tag(v), INTEGER, "a comparison is an integer");
+    assert_eq(Value_data1(v), 1, "and holds");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    println("=== abaco evaluator operator tests ===");
+    test_based_integers();
+    test_letters_after_zero();
+    test_digit_separators();
+    test_comparisons();
+    test_exact_comparisons();
+    test_comparison_chains();
+    test_operator_bytes();
+    test_logic();
+    test_short_circuit();
+    test_not_is_no_name();
+    test_if();
+    test_bits();
+    test_bits_table();
+    test_precedence();
+    test_large_numbers_after_a_condition();
+    test_partial();
+    test_value_of_a_comparison();
+    # As every suite: 1 for any failure, never the count (an exit code is 8 bits).
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+
+var r = main();
+sys_exit_group(r);

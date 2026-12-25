@@ -9,9 +9,11 @@ vector.
   start of every evaluation.
 - `tokenize()` and `implicit_mul()` **enforce** the cap. Both return a
   `(count, ok)` tuple (since 2.4.1; before that an overflow came back as the
-  negative count `ABACO_TOK_OVERFLOW`). `ok == 0` — the cap was exceeded, a
-  literal was malformed, or (since 2.4.9) a byte was outside the grammar — maps
-  to `ABACO_ERR_PARSE`. `implicit_mul` needs its own check because it can
+  negative count `ABACO_TOK_OVERFLOW`). With `ok == 0` the evaluators report
+  `ABACO_ERR_PARSE` — the cap was exceeded, a literal was malformed, a name was
+  longer than `ABACO_MAX_IDENT`, or (since 2.4.9) a byte was outside the grammar —
+  `ABACO_ERR_MATH` for an integer in base 16, 8 or 2 past 2^53 (2.11.0), or
+  `ABACO_ERR_NOMEM` when memory was refused. `implicit_mul` needs its own check because it can
   insert one `*` per token, so its output can exceed the cap even when its
   input did not.
 
@@ -33,14 +35,17 @@ vector.
 - The payload is type-dependent:
   - `TOK_NUMBER` → the **f64 bit pattern** of the literal.
   - `TOK_IDENT` → a **pointer** to a NUL-terminated identifier string.
-  - operators/parens → `0`.
+  - operators/parens → `0`. What an operator means is in its type; the types and their
+    precedence are in [005](005-operator-precedence.md).
 
 Consequences if you touch this:
 
 - The stride is `ABACO_TOK_SIZE` everywhere since 2.9.0. Code outside
   `src/eval.cyr` that computed `toks + i*16` reads the wrong token.
 - `Evaluator_eval_exact` rereads a literal's digits from the text at `tok_at`: the
-  payload holds the literal already rounded to an f64.
+  payload holds the literal already rounded to an f64. An integer in base 16, 8 or 2 is
+  below 2^53 or equal to it, so its payload is exact.
+- `TOK_END` is never stored: it is what `_tok_here` answers past the last token (2.11.0).
 - A NUMBER payload is raw f64 bits, never an integer — read it with the f64
   accessors, not as an `i64` magnitude.
 - `ABACO_MAX_TOKENS` is a hard cap per expression; the tokenizer does not grow

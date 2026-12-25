@@ -439,6 +439,9 @@ fn test_nl_parse_f64_strict() {
     nl_f64_is("1.7976931348623157e308", "DBL_MAX");
     nl_f64_is("5.", "trailing dot");
     nl_f64_is(".5", "leading dot");
+    nl_f64_is("1_000.5", "a digit separator");
+    nl_f64_is("0x1F", "base 16");
+    nl_f64_is("-0x1F", "base 16 with a sign");
     var t, v = _nl_parse_f64("-2.5");
     assert_eq(v, f64_neg(f64_div(f64_from(5), f64_from(2))), "sign applied");
     nl_f64_refused("1.5.3", "two dots");
@@ -451,6 +454,9 @@ fn test_nl_parse_f64_strict() {
     nl_f64_refused("2+3", "expression");
     nl_f64_refused("1 ", "trailing blank");
     nl_f64_refused("", "empty");
+    nl_f64_refused("1_", "a separator with nothing after it");
+    nl_f64_refused("0x", "no digit in base 16");
+    nl_f64_refused("0x20000000000001", "past 2^53");
     return 0;
 }
 
@@ -671,6 +677,15 @@ fn test_ccy_body_shapes() {
     var cp = CurrencyCache_new("http://localhost:8088");
     assert_eq(_ccy_load_body(cp, pretty, strlen(pretty)), 0, "a pretty-printed body loads");
     assert(CurrencyCache_convert(cp, f64_from(100), "USD", "GBP") != 0, "and converts");
+    # A quoted rate is one when it is a decimal literal, and not in the ways that only
+    # an expression or a sentence is written (2.11.0).
+    var based = "{\"base\":\"USD\",\"rates\":{\"EUR\":\"0x10\",\"JPY\":\"1_0\",\"CHF\":\"0b1\",\"GBP\":\"7.9E-1\"}}";
+    var cq = CurrencyCache_new("http://localhost:8088");
+    assert_eq(_ccy_load_body(cq, based, strlen(based)), 0, "a body of quoted rates loads");
+    assert(CurrencyCache_convert(cq, f64_from(100), "USD", "GBP") != 0, "7.9E-1 is a rate");
+    assert_eq(CurrencyCache_convert(cq, f64_from(100), "USD", "EUR"), 0, "0x10 is none");
+    assert_eq(CurrencyCache_convert(cq, f64_from(100), "USD", "JPY"), 0, "1_0 is none");
+    assert_eq(CurrencyCache_convert(cq, f64_from(100), "USD", "CHF"), 0, "0b1 is none");
     var arr = "{\"base\":\"USD\",\"rates\":{\"EUR\":[0.92]}}";
     assert_eq(_ccy_load_body(cn, arr, strlen(arr)), AI_ERR_CURRENCY, "array rates value refused");
     var inner = "{\"rates\":{\"base\":\"EUR\",\"GBP\":0.79},\"base\":\"USD\"}";
@@ -1394,7 +1409,15 @@ fn test_nl_vocabulary() {
     nl_kind("pi^e", PQ_CALCULATION);
     nl_kind("pi%", PQ_CALCULATION);
     nl_kind("(pi", PQ_CALCULATION);
+    nl_kind("pi < e", PQ_CALCULATION);
+    nl_kind("pi>e", PQ_CALCULATION);
+    nl_kind("pi == e", PQ_CALCULATION);
+    nl_kind("pi != e", PQ_CALCULATION);
+    nl_kind("pi && e", PQ_CALCULATION);
+    nl_kind("pi || e", PQ_CALCULATION);
     nl_kind("pi)", PQ_CALCULATION);
+    nl_kind("pi = e", 0 - 1);
+    nl_kind("hello!", 0 - 1);
     return 0;
 }
 

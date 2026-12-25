@@ -19,7 +19,7 @@ math engine you can wrap any way you like, this is it.
 | [`core`](src/core.cyr)     | `Value` (Integer / Float / Fraction / Complex / Text), `Unit`, `UnitCategory` (19 categories), `Currency`, `ConversionResult` |
 | [`ntheory`](src/ntheory.cyr) | `is_prime` (deterministic Miller–Rabin), `next_prime` / `prev_prime`, `factor` / `totient` (Pollard–Brent rho past trial division), `mod_pow`, `mod_inverse`, `crt`, `jacobi`, `isqrt` / `iroot` / `is_perfect_power`, `mobius`, `num_divisors`, `sum_divisors`, `carmichael`, `primitive_root`, `abaco_binomial` and `abaco_perm` (exact whenever the result fits in i64) |
 | [`dsp`](src/dsp.cyr)       | dB ↔ amplitude, MIDI ↔ frequency, envelope time constants, PolyBLEP, panning, crossfade, Hann / Hamming / Blackman / Kaiser / Nuttall / Blackman–Harris / flat-top / Bartlett / Tukey / Gaussian windows (symmetric, and periodic / DFT-even for STFT) with coherent gain, ENBW and scalloping loss, RBJ biquads (design, response, TDF-II processing), radix-2 FFT (complex and real, inverse, STFT frame, magnitude / power spectra), cubic / sinc interpolation, chromagram helpers, SIMD batch ops, samples ↔ ms, BPM ↔ Hz |
-| [`eval`](src/eval.cyr)     | Tokenizer + recursive-descent parser, 68 functions (those of real numbers correctly rounded, the same bits on every target), variables, implicit multiplication, `%` operator, scientific notation, `eval_partial` for live-as-you-type feedback, `eval_exact` for the exact value rounded once, and where in the text an error is |
+| [`eval`](src/eval.cyr)     | Tokenizer + operator-precedence parser, 70 functions (those of real numbers correctly rounded, the same bits on every target), comparison, logic and bitwise operators, variables, implicit multiplication, `%` operator, scientific notation, integers in base 16, 8 and 2, `eval_partial` for live-as-you-type feedback, `eval_exact` for the exact value rounded once, and where in the text an error is |
 | [`real`](src/real.cyr)     | Internal: exact rationals and proven bounds under `eval_exact` |
 | [`units`](src/units.cyr)   | Built-in units in 19 categories with factors exact to the definition (NIST SP 811), O(1) hashmap lookup, reciprocal units (L/100km), pitch (semitones / cents / octaves), BPM via frequency |
 | [`ai`](src/ai.cyr)         | Natural-language parsing (`"convert 5 km to miles"`, `"what is 15% of 230"`), bounded calculation history with JSON save/load, currency cache + a live rates fetch: plaintext from a loopback server, or HTTPS when built with `-D ABACO_TLS` (opt-in, see below) |
@@ -61,7 +61,7 @@ stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "tagged",
 
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.10.0"
+tag = "2.11.0"
 modules = ["dist/abaco.cyr"]   # self-contained library bundle
 ```
 
@@ -86,6 +86,9 @@ fn main() {
     Evaluator_set_variable(e, "x", f64_from(42));
     var r3 = Evaluator_eval(e, "x^2 + 1");         # -> 1765
 
+    # Comparisons and logic give 1 or 0, and only the branch chosen is evaluated.
+    var r8 = Evaluator_eval(e, "if(x > 40 && x != 50, x/2, 0)");  # -> 21
+
     # The exact value of the text, rounded once.
     var r6 = Evaluator_eval_exact(e, "0.1 + 0.2 - 0.3");  # -> 0
     var r7 = Evaluator_eval_exact(e, "sin(pi)");          # -> 0
@@ -105,11 +108,20 @@ fn main() {
 }
 ```
 
-In an expression `a % b` is the floored modulo, with b's sign, and a `%` at the end or
-before `+ - * / % , )` is percent: `7 % 3` is 1, `50%` is 0.5. A negative b therefore
+In an expression a `%` before a number, a name or a `(` is the floored modulo, with b's
+sign in `a % b`, and at the end or before an operator, a `,` or a `)` it is percent:
+`7 % 3` is 1, `50%` is 0.5. A negative b therefore
 needs parentheses: `7 % (-3)` is −2, but `7 % -3` is 7 % − 3 = −2.93. `mod(7, -3)` is
 the same modulo without that trap. A sign belongs to its operand before `^` and `!`:
 `-2^2` is 4, and `-2.5!` is (−2.5)!.
+
+The other operators, from the loosest: `||`, `&&`, `not`, the comparisons `<` `<=` `>` `>=`
+`==` `!=`, then `|`, `&`, `<<` `>>`, and then `+ -` and `* / %`. So `x & 1 == 0` tests the
+lowest bit, and `not a == b` is `not (a == b)`; but `not(a) + 1` is `not (a + 1)`, as in
+Python. A comparison is of two numbers: `1 < x < 3` is an error, and `1 < x && x < 3` is
+not. `^` is the power, and `xor(a, b)` the exclusive or. The operators of bits take
+integers below 2^53 in size. `0x1F`, `0o17`, `0b1011` and `1_000_000` are numbers.
+([The whole table](docs/architecture/005-operator-precedence.md).)
 
 See [`programs/basic.cyr`](programs/basic.cyr) for a runnable end-to-end
 example.
@@ -178,9 +190,10 @@ Details and error codes: [`docs/guides/consuming-abaco.md`](docs/guides/consumin
 (the 2.4.12, 2.5.0 and 2.5.1 upgrade notes; 2.5.1 lists the TLS advisories that
 Cyrius 6.7.18 fixed).
 
-## Supported functions (68)
+## Supported functions (70)
 
 **Basic** `sqrt`, `cbrt`, `hypot(x, y)`, `abs`, `exp`, `sign`/`sgn`, `deg`, `rad`, `pow`, `mod(a, b)`, `min`, `max`, `clamp(x, lo, hi)`, `lerp(a, b, t)`, `gcd`, `lcm`, `factorial`, `n!`
+**Choice and bits** `if(c, a, b)`, `xor(a, b)`
 **Trig** `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`
 **Hyperbolic** `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`
 **Logs** `log(x)` / `log10` (base 10), `log(x, b)`, `ln`, `log2`
@@ -226,7 +239,7 @@ headless, stable, and reusable.
 ## Status
 
 - **v2.0.0** — Rust → Cyrius port complete (breaking: not a Rust crate anymore)
-- 12 test suites, 5 fuzz harnesses (eval, ntheory, units, ai, dsp) and a benchmark
+- 13 test suites, 5 fuzz harnesses (eval, ntheory, units, ai, dsp) and a benchmark
   CSV trail (`bench-history.csv`). Current counts, version, binary size and
   consumers are in [`docs/development/state.md`](docs/development/state.md).
 

@@ -19,10 +19,11 @@
 #     > 10^6, underflow, unparseable) is absent; one of a must-keep class is
 #     present whenever the load succeeds.
 #   - "<pct>% of <base>" is rewritten to "<base> * <pct> / 100" exactly when
-#     both operands are strict decimal literals (the CWE-917 guard), checked
+#     both operands are strict literals (the CWE-917 guard), checked
 #     against a literal grammar written out here, not the parser's.
-#   - _nl_parse_f64 accepts exactly the strict literals, and gives each the
-#     value the evaluator gives the same text.
+#   - _nl_parse_f64 accepts exactly the strict literals, those in base 16, 8 and 2
+#     and with separators included (2.11.0), and gives each the value the evaluator
+#     gives the same text. _ccy_rate accepts the plain decimal ones among them.
 #   - _ccy_validate_url NEVER accepts a URL containing a control byte
 #     (the CRLF header-injection guard, audit §4.1), and never accepts
 #     plaintext http:// to a non-loopback host (audit §4.3) — including a
@@ -195,7 +196,7 @@ var _FZ_PLANTED = 0;
 var _FZ_PLANTED_CLASS = 0;
 
 # A rates payload with adversarial values in the real {"base","rates"} shape.
-var _FZ_RATE_N = 12;
+var _FZ_RATE_N = 16;
 fn _fz_rate_literal(n) {
     if (n == 0)  { return "0.92"; }
     if (n == 1)  { return "0"; }              # zero -> must be dropped
@@ -209,12 +210,16 @@ fn _fz_rate_literal(n) {
     if (n == 8)  { return "nan"; }            # unparseable
     if (n == 9)  { return "1e-400"; }         # underflows to 0 -> dropped
     if (n == 10) { return "12345678901234567890123"; }  # 1.2e22 > 10^6 -> dropped
+    if (n == 11) { return "\"0.79\""; }        # quoted, and a rate all the same
+    if (n == 12) { return "\"0x10\""; }        # literals of expressions, dropped
+    if (n == 13) { return "\"1_0\""; }
+    if (n == 14) { return "\"0b1\""; }
     return "1.0";
 }
 
 # 1 when literal class n must be dropped by the loader, 0 when it must be kept.
 fn _fz_rate_must_drop(n) {
-    if (n == 0 || n == 6 || n == 7 || n == 11) { return 0; }
+    if (n == 0 || n == 6 || n == 7 || n == 11 || n == 15) { return 0; }
     return 1;
 }
 
@@ -338,10 +343,62 @@ fn _check_rates_plausible(c, loaded) {
     return 0;
 }
 
-# Strict decimal literal, written out independently of _nl_parse_f64: blanks,
-# optional sign, digits with at most one '.' and at least one digit, optional
-# e/E, optional sign, 1+ digits, end.
+# How many digits below `base`, one '_' allowed between two of them, end at byte `end`
+# and start at i, when nothing else does; 0 for none, and -1 when there is something
+# else.
+fn _fz_digits(s, i, end, base) {
+    var n = 0;
+    var last = 95;
+    while (i < end) {
+        var c = load8(s + i);
+        if (c == 95) {
+            if (last == 95) { return 0 - 1; }
+        }
+        else {
+            var d = c - 48;
+            if (c >= 97) { d = c - 87; }
+            elif (c >= 65) { d = c - 55; }
+            if (d < 0 || d >= base || (c > 57 && c < 65)) { return 0 - 1; }
+            n = n + 1;
+        }
+        last = c;
+        i = i + 1;
+    }
+    if (n > 0 && last == 95) { return 0 - 1; }
+    return n;
+}
+
+# 1 when s is one strict literal, written out independently of _nl_parse_f64: blanks,
+# an optional sign, and up to the end either 0x, 0o or 0b with digits of that base, or
+# digits with at most one '.' and at least one digit, then optionally e or E, a sign,
+# and digits.
 fn _fz_strict_literal(s) {
+    var end = strlen(s);
+    var i = 0;
+    while (i < end && (load8(s + i) == 32 || load8(s + i) == 9)) { i = i + 1; }
+    if (i < end && (load8(s + i) == 43 || load8(s + i) == 45)) { i = i + 1; }
+    if (i + 2 < end && load8(s + i) == 48) {
+        var c = load8(s + i + 1);
+        if (c == 120 || c == 88) { return _fz_digits(s, i + 2, end, 16) > 0; }
+        if (c == 111 || c == 79) { return _fz_digits(s, i + 2, end, 8) > 0; }
+        if (c == 98 || c == 66) { return _fz_digits(s, i + 2, end, 2) > 0; }
+    }
+    var e = i;
+    while (e < end && load8(s + e) != 101 && load8(s + e) != 69) { e = e + 1; }
+    var dot = i;
+    while (dot < e && load8(s + dot) != 46) { dot = dot + 1; }
+    var whole = _fz_digits(s, i, dot, 10);
+    var part = 0;
+    if (dot < e) { part = _fz_digits(s, dot + 1, e, 10); }
+    if (whole < 0 || part < 0 || whole + part == 0) { return 0; }
+    if (e == end) { return 1; }
+    e = e + 1;
+    if (e < end && (load8(s + e) == 43 || load8(s + e) == 45)) { e = e + 1; }
+    return _fz_digits(s, e, end, 10) > 0;
+}
+
+# As _fz_strict_literal, for a decimal one without separators: all that a rate may be.
+fn _fz_plain_literal(s) {
     var n = strlen(s);
     var i = 0;
     while (i < n) {
@@ -384,7 +441,7 @@ fn _fz_strict_literal(s) {
 
 # Operand shapes for the percent-of probe: strict and malformed. None ends
 # in '.', which nl_parse drops from the end of the text.
-var _FZ_OPER_N = 16;
+var _FZ_OPER_N = 22;
 fn _fz_operand(n) {
     if (n == 0)  { return "15"; }
     if (n == 1)  { return "1.5"; }
@@ -401,6 +458,12 @@ fn _fz_operand(n) {
     if (n == 12) { return " 8"; }
     if (n == 13) { return "2E-3"; }
     if (n == 14) { return "x"; }
+    if (n == 15) { return "0x1F"; }
+    if (n == 16) { return "1_000.5"; }
+    if (n == 17) { return "0x"; }
+    if (n == 18) { return "1_"; }
+    if (n == 19) { return "0b12"; }
+    if (n == 20) { return "0x1+2"; }
     return "1e999";
 }
 
@@ -410,9 +473,26 @@ fn _fz_numish() {
     var len = _fz_u(8) + 1;
     var buf = alloc(len + 1);
     var i = 0;
+    # Half of them have separators, or a base.
+    var kinds = 16 + 2 * _fz_u(2);
+    var digits = 0 - 1;
+    if (kinds == 18 && len > 3 && _fz_u(2) == 0) {
+        # after a sign or a blank, sometimes
+        if (_fz_u(2) == 0) {
+            store8(buf, load8("-+ " + _fz_u(3)));
+            i = 1;
+        }
+        store8(buf + i, 48);
+        store8(buf + i + 1, load8("xobXOB" + _fz_u(6)));
+        i = i + 2;
+        digits = i;
+    }
     while (i < len) {
-        var k = _fz_u(16);
+        var k = _fz_u(kinds);
         var c = 48 + _fz_u(10);
+        if (i == digits) { c = 48 + _fz_u(2); }
+        if (k == 16) { c = 95; }
+        if (k == 17) { c = load8("abcdefABCDEF" + _fz_u(12)); }
         if (k == 10) { c = 46; }
         if (k == 11) { c = 101; }
         if (k == 12) { c = 69; }
@@ -995,6 +1075,11 @@ fn main() {
                 _fz_fail("_nl_parse_f64 refused a finite strict literal");
             }
         }
+        # A rate is one without a base or a separator.
+        var rt, rv = _ccy_rate(ns);
+        var plain = is_ok(nt) == 1 && _fz_plain_literal(ns) == 1;
+        if (is_ok(rt) != plain) { _fz_fail("_ccy_rate takes what is no decimal, or refuses one"); }
+        if (is_ok(rt) == 1 && rv != nv) { _fz_fail("_ccy_rate has another value than the sentence"); }
 
         # --- CalcHistory: bounded ring buffer ----------------------------
         var maxn = _fz_u(8) + 1;

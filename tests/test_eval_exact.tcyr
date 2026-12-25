@@ -190,6 +190,8 @@ fn test_boundaries() {
     # the third pass, and the third made again for an exponent met in it
     value(e, "1+2^-53+2^-1500*sqrt(2)", 0x3FF0000000000001);
     value(e, "floor(sqrt(2)^2)/2+2^-53+2^-1500*sqrt(2)", 0x3FF0000000000001);
+    # made again for a large one too, before anything is taken for 0 (4 through 2.10.0)
+    value(e, "floor(sqrt(2)^2)+floor(sqrt(2)^2*((10^400-1)/10^400))", 0x4008000000000000);
     return 0;
 }
 
@@ -552,6 +554,11 @@ fn test_far_numbers() {
       ABACO_ERR_UNDECIDED, 0 - 1);
     fails(e, "sin(pi)*2^(2^40-1)*2^200", ABACO_ERR_UNDECIDED, 0 - 1);
     fails(e, "(sqrt(2)^2-2)*2^(2^40-1)*2^200", ABACO_ERR_UNDECIDED, 0 - 1);
+    # what the first pass cannot tell from 0, squared until its radius passed an i64: 0
+    # through 2.10.0, and it is past every f64
+    fails(e, "svar(svar(svar(svar(svar(svar(svar(svar(svar(svar(svar(svar(svar(svar(svar(svar("
+      + "svar(svar(svar(svar(svar(svar(svar(svar(((pi*3+1e-60)-pi*3)*2^(2^40-1)"
+      + ",0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0),0)", ABACO_ERR_UNDECIDED, 110);
     fails(e, "floor((10^2100-1)/10^2100)", ABACO_ERR_UNDECIDED, 0);
     fails(e, "1/(1-(10^2100-1)/10^2100)", ABACO_ERR_UNDECIDED, 1);
     fails(e, "floor(-(2^(1-2^40))*2^(1-2^40))", ABACO_ERR_UNDECIDED, 0);

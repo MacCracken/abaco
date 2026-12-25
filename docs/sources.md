@@ -448,9 +448,34 @@ source. No magic numbers.
 
 ## Expression evaluation — `src/eval.cyr`
 
-- **Recursive-descent parsing** with operator precedence (standard technique).
+- **Operator-precedence parsing (2.11.0).** `parse_expr` reads `not` and every operator of
+  two sides but `^` in one loop: an operator waits, with its left side, until one that
+  binds no tighter than it follows. What binds tighter still (`^`, `!`, the signs, a
+  parenthesis, a call) is read by recursive descent, which through 2.10.0 read the sums
+  and products too.
+  - Floyd, R. W. (1963). "Syntactic Analysis and Operator Precedence." *Journal of the
+    ACM* 10(3), 316–333. doi:10.1145/321172.321179.
+  - Dijkstra, E. W. (1961). *Algol 60 translation: An Algol 60 translator for the X1*.
+    Report MR 34/61, Mathematisch Centrum, Amsterdam (the shunting yard).
   - Aho, Lam, Sethi, Ullman. *Compilers: Principles, Techniques, and Tools*
     (2nd ed.), §4.4 (predictive parsing).
+- **The levels of precedence (2.11.0).** Python's, for the operators the two have in
+  common, but for the signs, which bind tighter than `^` here; and Rust's for refusing
+  `a < b < c`. The table is in
+  [architecture note 005](architecture/005-operator-precedence.md) and the reasons in
+  [ADR 0007](adr/0007-comparison-logic-and-bits.md).
+  - *The Python Language Reference* (3.12), §6.11 (Boolean operations) and §6.17 (operator
+    precedence).
+  - *The Rust Reference*, "Operator expressions", expression precedence: comparisons
+    require parentheses.
+  - Ritchie, D. M. (1993). "The Development of the C Language." *ACM SIGPLAN Notices*
+    28(3), 201–208. doi:10.1145/155360.155580: how `&` came to bind looser than `==`
+    in C.
+- **The operators of bits (2.11.0)** take integers as two's complement numbers without
+  end, so that `x >> n` is ⌊x / 2ⁿ⌋ for either sign.
+  - *The Python Language Reference* (3.12), §6.8 and §6.9 (shifting and binary bitwise
+    operations).
+  - Warren, H. S. (2012). *Hacker's Delight* (2nd ed.), §2.
 - **Parser depth bound (`ABACO_MAX_DEPTH`)** — guards against stack-exhaustion DoS
   from deeply nested input, in the spirit of the SandboxJS recursion-limit
   class of fixes. Documented inline in `eval.cyr`.
@@ -500,14 +525,22 @@ source. No magic numbers.
     streaming the input against the midpoint needs no truncation argument.
   - IEEE 754-2019 §4.3.1, roundTiesToEven — including its rule that a result
     of magnitude at least 2¹⁰²³ · (2 − 2⁻⁵³) = 2¹⁰²⁴ − 2⁹⁷⁰ rounds to ∞.
+- **Integer literals in base 16, 8 and 2, and digit separators (2.11.0).** `0x`, `0o` and
+  `0b` in either case, when a digit of the base follows; one `_` between two digits.
+  The bases' digits make an exact integer, and `_` is passed over by every loop that
+  reads digits, the third tier's included.
+  - *The Python Language Reference* (3.12), §2.4.5 (integer literals), and PEP 515,
+    "Underscores in Numeric Literals" (Brandl and Storchaka, 2016). Two differences: a `_`
+    right after the base's letter (`0x_1F`) is not taken, and a badly placed one begins a
+    name, since a number before a name is a product here.
 - **Literal grammar.** Digits with at most one '.', and an exponent only when
   a digit follows the e/E (and its optional sign): a second '.' ends the
   literal, so `1.2.3` is a parse error rather than 1.23, and `2e` is 2 times
   the constant e. A byte the tokenizer does not recognise is a parse error
   (through 2.4.8 it was skipped, so a pasted `−5+3` with U+2212 was 8).
-  The NL layer's `_nl_parse_f64` checks the same grammar and takes its value
-  from `parse_number`, so a literal means the same in a sentence as in an
-  expression.
+  The NL layer's `_nl_parse_f64` takes its literal from `_literal`, which puts
+  together the two readers the tokenizer uses, `_based_int` and `parse_number`,
+  so a literal means the same in a sentence as in an expression.
 - **IEEE 754 number parsing** with scientific notation. Significant digits go
   into an exact 18-digit i64 mantissa (the largest count that cannot overflow on
   `mant * 10 + digit`); everything else moves a decimal exponent, so no

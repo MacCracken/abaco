@@ -16,3 +16,4 @@ instead.
 | [0004](0004-error-handling-defer-sakshi.md) | Error handling: enums-by-value; defer sakshi | Accepted |
 | [0005](0005-exact-evaluation.md) | Evaluate exactly beside `Evaluator_eval`, and refuse what cannot be decided | Accepted |
 | [0006](0006-special-functions.md) | Compute Γ, ln Γ, erf and erfc in abaco, correctly rounded | Accepted |
+| [0007](0007-comparison-logic-and-bits.md) | Comparison, logic and bits in expressions: what they mean and what is refused | Accepted |

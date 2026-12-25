@@ -12,7 +12,7 @@ In your project's `cyrius.cyml`:
 ```toml
 [deps.abaco]
 git = "https://github.com/MacCracken/abaco.git"
-tag = "2.10.0"                 # pin to a released tag, never a branch
+tag = "2.11.0"                 # pin to a released tag, never a branch
 modules = ["dist/abaco.cyr"]  # the bundle is the only file you name
 ```
 
@@ -101,6 +101,48 @@ fn main() {
 Bump the `tag` and run `cyrius deps`. abaco follows SemVer (post-1.0): patch and
 minor bumps are source-compatible; a major bump documents breaking changes in
 [`CHANGELOG.md`](../../CHANGELOG.md) with a migration section.
+
+### 2.11.0 — literals and operators in expressions
+
+Source-compatible for a caller of the evaluators: no function was added, and the one that
+is gone, `parse_term`, was a part of the parser. Expressions take more, and three kinds of
+text mean something else:
+
+- **`0x10` is 16**, where it was 0 times a variable `x10`, and so with `0o` and `0b` before
+  a digit of their base. `1_000` is 1000, where it was 1 times a variable `_000`. A
+  variable named like that still works everywhere but right after such a digit.
+- **`not` is an operator, and no longer a variable's name**: `Evaluator_set_variable`
+  returns −1 for it. If you bind names that users choose, that is one more to report.
+- **`&`, `|`, `<`, `>` and `=` were `ABACO_ERR_PARSE`** wherever they stood. If you let
+  the evaluator reject such a text for you, `a < b` now has a value.
+
+What is new:
+
+- **`<` `<=` `>` `>=` `==` `!=`, `&&` `||` `not`** give 1 or 0, and **`if(c, a, b)`** the one
+  of a and b that c chooses. What is not chosen is not evaluated, so
+  `if(x != 0, 1/x, 0)` has no error at 0; a misspelt name in it is still an error. A
+  chain, `1 < x < 3`, is `ABACO_ERR_PARSE`: write `1 < x && x < 3`.
+- **`&` `|` `<<` `>>` and `xor(a, b)`** take integers below 2^53 in size, in both
+  evaluators, and are `ABACO_ERR_MATH` for anything else, for a negative count of bits
+  and for a `<<` past an i64.
+- **Integers in base 16, 8 and 2** up to 2^53, `ABACO_ERR_MATH` past it, and `_` between
+  the digits of any number. `nl_parse` reads the same numbers in a sentence, and takes
+  one like `pi < e` for a calculation. Exchange rates stay decimal: a server's quoted
+  `"0x10"` is still no rate.
+- **`Evaluator_eval` compares f64s, `Evaluator_eval_exact` numbers**: `0.1 + 0.2 == 0.3` is
+  0 in the one and 1 in the other. A variable is the f64 you set, so with `x` set to
+  the f64 nearest 0.1, `x == 0.1` is 1 in the first and 0 in the second.
+- **What binds tighter than what** is in the
+  [table](../architecture/005-operator-precedence.md). `x & 1 == 0` is `(x & 1) == 0`,
+  not what C makes of it.
+- **`Evaluator_eval_partial`** takes `2 <` as 2 while the rest is being typed, as it does
+  `2 +`. A single `=` is no operator, so `2 =` is `ABACO_ERR_PARSE` until the second.
+- **`Evaluator_eval_exact` gives 3 for
+  `floor(sqrt(2)^2) + floor(sqrt(2)^2*((10^400-1)/10^400))`**, where it gave 4: an equality
+  with numbers past about 10^385 could be accepted at too few bits.
+- **Time:** an expression without the new operators takes 1 to 5 % more instructions, and
+  up to 9 % in a chain of products such as `2*3*4*5*6`.
+- **Stack:** about 145 KB at 255 levels of nesting on x86_64, 120 KB on aarch64.
 
 ### 2.10.0 — more functions in expressions
 

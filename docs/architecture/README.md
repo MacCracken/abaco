@@ -13,3 +13,4 @@ For the *why* behind design choices, see [`../adr/`](../adr/).
 | [002](002-expression-depth-bound.md) | Expression recursion depth bound (`ABACO_MAX_DEPTH`) |
 | [003](003-unit-registry-hashing.md) | Unit registry: two maps + lookup order |
 | [004](004-miller-rabin-witness-bound.md) | Miller–Rabin witness set validity bound |
+| [005](005-operator-precedence.md) | Operator precedence, and the one loop that parses it |

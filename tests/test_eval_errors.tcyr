@@ -163,6 +163,7 @@ fn test_refused_evaluation() {
         n = n + refuse_each(way, "median(3,1,2,sqrt(2))-foo");
         n = n + refuse_each(way, "isprime(2^64+13)+modpow(3,200,1000007)/x");
         n = n + refuse_each(way, "stddev(1,2,x)+atan2(0-1,x)+deg(1)%0.3");
+        n = n + refuse_each(way, "if(x>5&&not x==6,0x1F&x|1<<5,1/0)+xor(x,3)*(0&&sqrt(2)||pi<x)");
         assert(n > 0 && n < 200, "some allocations were refused, and an end was reached");
         way = way + 1;
     }

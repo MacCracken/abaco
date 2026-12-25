@@ -21,6 +21,14 @@
 #     reflection and duplication, erf x + erfc x = 1 and the like.
 #   - f(x + w) is f(x) for w = sqrt(z)^2 - z, which is 0 but held as a ball: the
 #     error bounds these functions carry through are wide enough.
+#   - A text of operators, operands and calls (2.11.0) is read as a reference parser
+#     in this file reads it, one function to a level of precedence: it has the value
+#     and the error of the text that parser writes with every operation in
+#     parentheses, in both evaluators, and is refused when that parser refuses it.
+#   - Comparisons and the operators of bits give what the machine's do, on any f64s and
+#     any integers, and the side of `&&`, `||` or `if` that is not chosen changes nothing.
+#   - An integer in base 16, 8 or 2 is that integer up to 2^53 and ABACO_ERR_MATH past
+#     it, and a `_` between digits changes no literal.
 #   - Whitespace idempotence: " 2 + 3 " == "2+3".
 #   - Commutativity: a + b == b + a, a * b == b * a (on valid expressions).
 #   - eval_err_at is -1 for no error and inside the text for every other; after a
@@ -76,7 +84,7 @@ fn _fz_u(m) {
 # why the unbounded eval_pow loop and the unbounded '^'-chain recursion both
 # survived every prior fuzz run.
 fn _fz_byte() {
-    var kind = _fz_u(22);
+    var kind = _fz_u(26);
     if (kind < 6)  { return 48 + _fz_u(10); }     # 0-9
     if (kind < 10) { return 97 + _fz_u(26); }     # a-z
     if (kind == 10) { return 43; }                # +
@@ -90,6 +98,7 @@ fn _fz_byte() {
     if (kind == 18) { return 32; }                # space
     if (kind == 19) { return 94; }                # ^
     if (kind == 20) { return 33; }                # !
+    if (kind < 25) { return load8("<>=&|<>=&|_xb" + _fz_u(13)); }
     return _fz_u(128);                            # wild byte
 }
 
@@ -521,7 +530,8 @@ fn _fz_call_shape(e) {
 # Scratch, allocated once: this harness is single-threaded.
 var _FZ_BIG = 0;      # base-10^9 limbs, least significant first (100 slots)
 var _FZ_DIG = 0;      # M's decimal digits, ASCII (1024 bytes)
-var _FZ_LIT = 0;      # one literal under test (2048 bytes)
+var _FZ_LIT = 0;      # one literal under test (4096 bytes)
+var _FZ_ONCE = 0;     # "1*" and a literal with separators (4096 bytes)
 
 # _FZ_BIG (nl limbs) *= f for f <= 10^9; returns the new limb count.
 fn _fz_big_mul(nl, f) {
@@ -612,7 +622,44 @@ fn _fz_lit_write(nd, zeros, tail, xe) {
     return p;
 }
 
+# _FZ_LIT with a `_` between some of its digits, after "1*" at _FZ_ONCE.
+fn _fz_lit_spread() {
+    store8(_FZ_ONCE, 49);
+    store8(_FZ_ONCE + 1, 42);
+    var often = 1 + _fz_u(6);
+    var p = 2;
+    var i = 0;
+    while (load8(_FZ_LIT + i) != 0) {
+        var c = load8(_FZ_LIT + i);
+        store8(_FZ_ONCE + p, c);
+        p = p + 1;
+        i = i + 1;
+        if (is_digit(c) == 1 && is_digit(load8(_FZ_LIT + i)) == 1 && _fz_u(often) == 0) {
+            store8(_FZ_ONCE + p, 95);
+            p = p + 1;
+        }
+    }
+    store8(_FZ_ONCE + p, 0);
+    return 0;
+}
+
 fn _fz_lit_check(e, want, what) {
+    if (_fz_u(4) == 0) {
+        _fz_lit_spread();
+        var spread = Evaluator_eval(e, _FZ_ONCE + 2);
+        if (eval_err(e) != ABACO_ERR_NONE || spread != want) {
+            _fz_puts(_FZ_ONCE + 2);
+            _fz_fail(": separators change it");
+        }
+        if (_fz_u(4) == 0) {
+            # The exact evaluator reads the digits itself.
+            spread = Evaluator_eval_exact(e, _FZ_ONCE);
+            if (eval_err(e) != ABACO_ERR_NONE || spread != want) {
+                _fz_puts(_FZ_ONCE);
+                _fz_fail(": not the literal in the exact evaluator");
+            }
+        }
+    }
     var got = Evaluator_eval(e, _FZ_LIT);
     if (eval_err(e) != ABACO_ERR_NONE || got != want) {
         _fz_puts(_FZ_LIT);
@@ -630,7 +677,8 @@ fn _fz_literal_midpoint(e) {
     if (_FZ_BIG == 0) {
         _FZ_BIG = alloc(100 * 8);
         _FZ_DIG = alloc(1024);
-        _FZ_LIT = alloc(2048);
+        _FZ_LIT = alloc(4096);
+        _FZ_ONCE = alloc(4096);
     }
     # x: uniform bit patterns, subnormals, binade ends, the range ends.
     var kind = _fz_u(6);
@@ -711,6 +759,16 @@ fn _fz_put(buf, pos, s) {
     return pos + n;
 }
 
+# An operator of two sides: half the time one of arithmetic.
+fn _fz_operator() {
+    var op: i64[19];
+    op[0] = "+"; op[1] = "-"; op[2] = "*"; op[3] = "/"; op[4] = "%"; op[5] = "^";
+    op[6] = "||"; op[7] = "&&"; op[8] = "<"; op[9] = "<="; op[10] = ">"; op[11] = ">="; op[12] = "=="; op[13] = "!=";
+    op[14] = "|"; op[15] = "&"; op[16] = "<<"; op[17] = ">>"; op[18] = "&&";
+    if (_fz_u(2) == 0) { return op[_fz_u(6)]; }
+    return op[6 + _fz_u(13)];
+}
+
 # Appends a random text of the evaluator's grammar at buf + pos, and returns its
 # end. One in about sixty names is unknown.
 fn _fz_grammar(buf, pos, depth) {
@@ -726,12 +784,22 @@ fn _fz_grammar(buf, pos, depth) {
     if (k < 9) {
         store8(buf + pos, 40);
         pos = _fz_grammar(buf, pos + 1, depth - 1);
-        store8(buf + pos, load8("+-*/%^" + _fz_u(6)));
-        pos = _fz_grammar(buf, pos + 1, depth - 1);
+        pos = _fz_put(buf, pos, _fz_operator());
+        pos = _fz_grammar(buf, pos, depth - 1);
         store8(buf + pos, 41);
         return pos + 1;
     }
     if (k == 9) {
+        if (_fz_u(3) == 0) {
+            pos = _fz_put(buf, pos, "if(");
+            pos = _fz_grammar(buf, pos, depth - 1);
+            store8(buf + pos, 44);
+            pos = _fz_grammar(buf, pos + 1, depth - 1);
+            store8(buf + pos, 44);
+            pos = _fz_grammar(buf, pos + 1, depth - 1);
+            store8(buf + pos, 41);
+            return pos + 1;
+        }
         store8(buf + pos, 45);
         return _fz_grammar(buf, pos + 1, depth - 1);
     }
@@ -1011,6 +1079,484 @@ fn _fz_identities(e) {
     return 0;
 }
 
+# ---- The operators of 2.11.0 ----
+#
+# The reference parser. The text is a list of tokens, each a string, made at random, and
+# every function below reads one level of the grammar from the token _FZ_AT on, in the
+# way a grammar is written down, where the evaluator has one loop for all of them. What
+# it returns is the text of what it read with every operation in parentheses, or 0 when
+# there is no such thing there; so only the reading is under test here, and the
+# arithmetic is the evaluator's own in both texts.
+var _FZ_TOK = 0;      # the tokens (120 slots, a 0 after the last)
+var _FZ_AT = 0;
+var _FZ_MEM = 0;      # an arena, for the texts of one round
+
+fn _fz_glue(a, b, c) {
+    if (a == 0 || b == 0 || c == 0) { return 0; }
+    var n = strlen(a) + strlen(b) + strlen(c);
+    var r = arena_alloc(_FZ_MEM, n + 3);
+    store8(r, 40);
+    var p = _fz_put(r, 1, a);
+    p = _fz_put(r, p, b);
+    p = _fz_put(r, p, c);
+    store8(r + p, 41);
+    store8(r + p + 1, 0);
+    return r;
+}
+
+fn _fz_tok() { return load64(_FZ_TOK + 8 * _FZ_AT); }
+
+# 1 when the current token is t, which is then passed.
+fn _fz_take(t) {
+    var now = _fz_tok();
+    if (now == 0) { return 0; }
+    if (streq(now, t) == 0) { return 0; }
+    _FZ_AT = _FZ_AT + 1;
+    return 1;
+}
+
+# What a token begins with: 1 a digit, 2 a letter and not the word `not`, 3 a `(`.
+fn _fz_begins() {
+    var now = _fz_tok();
+    if (now == 0) { return 0; }
+    if (streq(now, "not") == 1) { return 0; }
+    if (is_digit(load8(now)) == 1) { return 1; }
+    if (is_alpha(load8(now)) == 1) { return 2; }
+    return 3 * (load8(now) == 40);
+}
+
+fn _fz_r_or() {
+    var a = _fz_r_and();
+    while (a != 0 && _fz_take("||") == 1) { a = _fz_glue(a, "||", _fz_r_and()); }
+    return a;
+}
+fn _fz_r_and() {
+    var a = _fz_r_not();
+    while (a != 0 && _fz_take("&&") == 1) { a = _fz_glue(a, "&&", _fz_r_not()); }
+    return a;
+}
+fn _fz_r_not() {
+    if (_fz_take("not") == 1) { return _fz_glue("not ", _fz_r_not(), ""); }
+    return _fz_r_compare();
+}
+fn _fz_r_compare() {
+    var a = _fz_r_bitor();
+    var op: i64[6];
+    op[0] = "<"; op[1] = "<="; op[2] = ">"; op[3] = ">="; op[4] = "=="; op[5] = "!=";
+    var i = 0;
+    var had = 0;
+    while (a != 0 && i < 6) {
+        if (_fz_take(op[i]) == 1) {
+            if (had == 1) { return 0; }
+            a = _fz_glue(a, op[i], _fz_r_bitor());
+            had = 1;
+            i = 0;
+        }
+        else { i = i + 1; }
+    }
+    return a;
+}
+fn _fz_r_bitor() {
+    var a = _fz_r_bitand();
+    while (a != 0 && _fz_take("|") == 1) { a = _fz_glue(a, "|", _fz_r_bitand()); }
+    return a;
+}
+fn _fz_r_bitand() {
+    var a = _fz_r_shift();
+    while (a != 0 && _fz_take("&") == 1) { a = _fz_glue(a, "&", _fz_r_shift()); }
+    return a;
+}
+fn _fz_r_shift() {
+    var a = _fz_r_sum();
+    loop {
+        if (a == 0) { return 0; }
+        if (_fz_take("<<") == 1) { a = _fz_glue(a, "<<", _fz_r_sum()); }
+        elif (_fz_take(">>") == 1) { a = _fz_glue(a, ">>", _fz_r_sum()); }
+        else { return a; }
+    }
+    return 0;
+}
+fn _fz_r_sum() {
+    var a = _fz_r_product();
+    loop {
+        if (a == 0) { return 0; }
+        if (_fz_take("+") == 1) { a = _fz_glue(a, "+", _fz_r_product()); }
+        elif (_fz_take("-") == 1) { a = _fz_glue(a, "-", _fz_r_product()); }
+        else { return a; }
+    }
+    return 0;
+}
+# A number or a `)` before what begins an operand is a product too, but for a number
+# before a number.
+fn _fz_r_product() {
+    var a = _fz_r_power();
+    loop {
+        if (a == 0) { return 0; }
+        var before = load8(load64(_FZ_TOK + 8 * _FZ_AT - 8));
+        var next = _fz_begins();
+        if (_fz_take("*") == 1) { a = _fz_glue(a, "*", _fz_r_power()); }
+        elif (_fz_take("/") == 1) { a = _fz_glue(a, "/", _fz_r_power()); }
+        elif (_fz_take("%") == 1) {
+            if (_fz_begins() != 0) { a = _fz_glue(a, "%", _fz_r_power()); }
+            else { a = _fz_glue(a, "%", ""); }
+        }
+        elif (next != 0 && (before == 41 || (next > 1 && is_digit(before) == 1))) {
+            a = _fz_glue(a, "*", _fz_r_power());
+        }
+        else { return a; }
+    }
+    return 0;
+}
+fn _fz_r_power() {
+    var a = _fz_r_sign();
+    while (a != 0 && _fz_take("!") == 1) { a = _fz_glue(a, "!", ""); }
+    if (a != 0 && _fz_take("^") == 1) { return _fz_glue(a, "^", _fz_r_power()); }
+    return a;
+}
+fn _fz_r_sign() {
+    if (_fz_take("-") == 1) { return _fz_glue("-", _fz_r_sign(), ""); }
+    if (_fz_take("+") == 1) { return _fz_glue("+", _fz_r_sign(), ""); }
+    return _fz_r_operand();
+}
+fn _fz_r_operand() {
+    var kind = _fz_begins();
+    var now = _fz_tok();
+    if (kind == 0) { return 0; }
+    _FZ_AT = _FZ_AT + 1;
+    if (kind == 3) {
+        var a = _fz_r_or();
+        if (_fz_take(")") == 0) { return 0; }
+        return a;
+    }
+    if (kind == 1 || _fz_take("(") == 0) { return now; }
+    # a call; the texts here have no empty ones
+    var text = _fz_glue(now, "(", "");
+    text = text + 1;                              # the name and its `(`, without the glue's own
+    store8(text + strlen(text) - 1, 0);
+    loop {
+        var v = _fz_r_or();
+        if (v == 0) { return 0; }
+        var more = _fz_take(",");
+        var end = ")";
+        if (more == 1) { end = ","; }
+        elif (_fz_take(")") == 0) { return 0; }
+        var t = _fz_glue(text, v, end) + 1;
+        store8(t + strlen(t) - 1, 0);
+        text = t;
+        if (more == 0) { return text; }
+    }
+    return 0;
+}
+
+# Adds token t to the list.
+fn _fz_add(t) {
+    if (_FZ_AT < 118) {
+        store64(_FZ_TOK + 8 * _FZ_AT, t);
+        _FZ_AT = _FZ_AT + 1;
+    }
+    return 0;
+}
+
+# A random run of operands and operators, `depth` calls and parentheses deep at most.
+# A calm one is of small integers, without what most often ends in an error.
+fn _fz_run(depth, calm) {
+    var n = 1 + _fz_u(5);
+    var i = 0;
+    while (i < n) {
+        if (i > 0) {
+            if (calm == 1) {
+                var op: i64[14];
+                op[0] = "||"; op[1] = "&&"; op[2] = "<"; op[3] = ">="; op[4] = "=="; op[5] = "!="; op[6] = "|";
+                op[7] = "&"; op[8] = "<<"; op[9] = ">>"; op[10] = "+"; op[11] = "-"; op[12] = "*"; op[13] = "%";
+                _fz_add(op[_fz_u(14)]);
+            }
+            elif (_fz_u(20) > 0) { _fz_add(_fz_operator()); }
+        }
+        while (_fz_u(8 + 8 * calm) == 0) { _fz_add("not"); }
+        while (_fz_u(8 + 8 * calm) == 0) { _fz_add("-"); }
+        if (_fz_u(30) == 0) { _fz_add("+"); }
+        var k = _fz_u(16);
+        if (depth == 0) { k = _fz_u(11); }
+        if (calm == 1 && (k == 0 || k == 10)) { k = 1 + _fz_u(7); }
+        if (k < 11) {
+            var v: i64[11];
+            v[0] = "0"; v[1] = "1"; v[2] = "2"; v[3] = "3"; v[4] = "4"; v[5] = "5"; v[6] = "7"; v[7] = "x";
+            v[8] = "0x1F"; v[9] = "0b11"; v[10] = "2.5";
+            _fz_add(v[k]);
+        } elif (k < 14) {
+            _fz_add("(");
+            _fz_run(depth - 1, calm);
+            _fz_add(")");
+        } else {
+            var three = _fz_u(2);
+            if (three == 1) { _fz_add("if"); } else { _fz_add("xor"); }
+            _fz_add("(");
+            _fz_run(depth - 1, calm);
+            _fz_add(",");
+            _fz_run(depth - 1, calm);
+            if (three == 1) { _fz_add(","); _fz_run(depth - 1, calm); }
+            _fz_add(")");
+        }
+        while (_fz_u(9 + 20 * calm) == 0) { _fz_add("!"); }
+        while (_fz_u(9 + 20 * calm) == 0) { _fz_add("%"); }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# The tokens one after the other, with a blank between two that would be read as one
+# or as others, and some more.
+fn _fz_text() {
+    var r = arena_alloc(_FZ_MEM, 1024);
+    var p = 0;
+    var i = 0;
+    var last = 40;
+    while (load64(_FZ_TOK + 8 * i) != 0) {
+        var t = load64(_FZ_TOK + 8 * i);
+        var c = load8(t);
+        var apart = is_alnum(last) == 1 && is_alnum(c) == 1;
+        if (is_alnum(last) == 0 && is_alnum(c) == 0 && last != 40 && last != 41 && c != 40 && c != 41) { apart = 1; }
+        if (apart || _fz_u(5) == 0) { p = _fz_put(r, p, " "); }
+        p = _fz_put(r, p, t);
+        last = load8(r + p - 1);
+        i = i + 1;
+    }
+    store8(r + p, 0);
+    return r;
+}
+
+fn _fz_precedence(e) {
+    if (_FZ_TOK == 0) {
+        _FZ_TOK = alloc(120 * 8);
+        _FZ_MEM = arena_new_growable(262144);
+    }
+    arena_reset(_FZ_MEM);
+    _FZ_AT = 0;
+    var calm = _fz_u(3) > 0;
+    _fz_run(3 - calm, calm);
+    var n = _FZ_AT;
+    store64(_FZ_TOK + 8 * n, 0);
+    # some are spoilt: a token left out, or put in another's place
+    if (_fz_u(4 + 8 * calm) == 0) {
+        var i = _fz_u(n);
+        if (_fz_u(2) == 0) { store64(_FZ_TOK + 8 * i, load64(_FZ_TOK + 8 * _fz_u(n))); }
+        else {
+            while (i < n) {
+                store64(_FZ_TOK + 8 * i, load64(_FZ_TOK + 8 * i + 8));
+                i = i + 1;
+            }
+        }
+    }
+    Evaluator_set_variable(e, "x", f64_from(_fz_u(9) - 2));
+    var text = _fz_text();
+    _FZ_AT = 0;
+    var full = _fz_r_or();
+    if (_fz_tok() != 0) { full = 0; }
+    var way = 0;
+    while (way < 2) {
+        var v = 0;
+        var w = 0;
+        if (way == 0) { v = Evaluator_eval(e, text); } else { v = Evaluator_eval_exact(e, text); }
+        var err = eval_err(e);
+        _fz_check_place(e, strlen(text));
+        if (full == 0) {
+            if (err == ABACO_ERR_NONE) { _fz_puts(text); _fz_fail(": the reference parser refuses it"); }
+            way = way + 1;
+            continue;
+        }
+        if (err == ABACO_ERR_PARSE || err == ABACO_ERR_INVALID) {
+            _fz_puts(text);
+            _fz_puts(" is ");
+            _fz_puts(full);
+            _fz_fail(" by the reference parser");
+        }
+        if (way == 0) { w = Evaluator_eval(e, full); } else { w = Evaluator_eval_exact(e, full); }
+        if (eval_err(e) != err || (err == ABACO_ERR_NONE && v != w)) {
+            _fz_puts(text);
+            _fz_puts(" is not ");
+            _fz_fail(full);
+        }
+        way = way + 1;
+    }
+    return 0;
+}
+
+# An integer of up to 63 bits and either sign, more often a short one.
+fn _fz_integer() {
+    var v = _fz_rand();
+    v = (v ^ (v >> 32)) >>> (1 + _fz_u(62));
+    # and now and then one at the limit of the operators of bits
+    if (_fz_u(8) == 0) { v = (9007199254740991 + _fz_u(2)) * (1 - 2 * _fz_u(2)); }
+    return v;
+}
+
+# The two evaluators give `want`, or ABACO_ERR_MATH for ok = 0.
+fn _fz_expect(e, text, ok, want, x, y) {
+    var way = 0;
+    while (way < 2) {
+        var r = 0;
+        if (way == 0) { r = Evaluator_eval(e, text); } else { r = Evaluator_eval_exact(e, text); }
+        if (ok == 0) {
+            if (eval_err(e) != ABACO_ERR_MATH) { _fz_blame(text, x, y, 0, "is not ABACO_ERR_MATH"); }
+        }
+        elif (eval_err(e) != ABACO_ERR_NONE || f64_eq(r, want) == 0) { _fz_blame(text, x, y, want, "is not z"); }
+        way = way + 1;
+    }
+    return 0;
+}
+
+fn _fz_bits(e) {
+    var limit = 9007199254740992;
+    var a = _fz_integer();
+    var b = _fz_integer();
+    if (_fz_u(3) == 0) { b = _fz_u(80) - 8; }
+    var x = f64_from(a);
+    var y = f64_from(b);
+    # what the f64s hold: past 2^53 they are not a and b, and refused in any case
+    var ok = a < limit && a > 0 - limit && b < limit && b > 0 - limit;
+    Evaluator_set_variable(e, "x", x);
+    Evaluator_set_variable(e, "y", y);
+    _fz_expect(e, "x&y", ok, f64_from(a & b), x, y);
+    _fz_expect(e, "x|y", ok, f64_from(a | b), x, y);
+    _fz_expect(e, "xor(x,y)", ok, f64_from(a ^ b), x, y);
+    var down = 0;
+    if (a < 0) { down = 0 - 1; }
+    if (b >= 0 && b < 64) { down = a >>> b; }
+    _fz_expect(e, "x>>y", ok && b >= 0, f64_from(down), x, y);
+    # a*2^b, one factor at a time, while it is inside i64
+    var up = a;
+    var fits = ok && b >= 0;
+    var k = 0;
+    while (fits && k < b && up != 0) {
+        if (up > 4611686018427387903 || up < 0 - 4611686018427387904) { fits = 0; }
+        up = up * 2;
+        k = k + 1;
+    }
+    _fz_expect(e, "x<<y", fits, f64_from(up), x, y);
+    _fz_expect(e, "0.5&x", 0, 0, x, y);
+    return 0;
+}
+
+fn _fz_comparisons(e) {
+    var x = _fz_variable(e, "x", 1);
+    var y = _fz_variable(e, "y", 1);
+    if (_fz_u(3) == 0) {
+        # an infinity, a NaN, a zero of either sign, the smallest f64
+        var odd: i64[6];
+        odd[0] = 0x7FF0000000000000; odd[1] = 0xFFF0000000000000; odd[2] = 0x7FF8000000000000;
+        odd[3] = 0; odd[4] = 0x8000000000000000; odd[5] = 1;
+        x = odd[_fz_u(6)];
+        if (_fz_u(2) == 0) { y = odd[_fz_u(6)]; }
+        Evaluator_set_variable(e, "x", x);
+        Evaluator_set_variable(e, "y", y);
+    }
+    if (_fz_u(4) == 0) {
+        y = x;
+        Evaluator_set_variable(e, "y", y);
+    }
+    var less = f64_lt(x, y);
+    var same = f64_eq(x, y);
+    var more = f64_gt(x, y);
+    _fz_expect(e, "x<y", 1, f64_from(less), x, y);
+    _fz_expect(e, "x<=y", 1, f64_from(less + same), x, y);
+    _fz_expect(e, "x>y", 1, f64_from(more), x, y);
+    _fz_expect(e, "x>=y", 1, f64_from(more + same), x, y);
+    _fz_expect(e, "x==y", 1, f64_from(same), x, y);
+    _fz_expect(e, "x!=y", 1, f64_from(1 - same), x, y);
+    var p = 1 - f64_eq(x, 0);
+    var q = 1 - f64_eq(y, 0);
+    _fz_expect(e, "x&&y", 1, f64_from(p * q), x, y);
+    _fz_expect(e, "x||y", 1, f64_from(p + q - p * q), x, y);
+    _fz_expect(e, "not x", 1, f64_from(1 - p), x, y);
+    return 0;
+}
+
+# The part that is not chosen changes nothing, whatever it would give, unless it is no
+# expression, has a name nobody knows, or a call with too many arguments.
+fn _fz_lazy(e) {
+    var buf: i64[512];
+    var k = 0;
+    var pos = _fz_grammar(&buf, 0, 1 + _fz_u(3));
+    store8(&buf + pos, 0);
+    Evaluator_eval(e, &buf);
+    var err = eval_err(e);
+    var form = _fz_is_form(err);
+    # its own error may stand before one of form
+    if (err != ABACO_ERR_NONE && form == 0) { form = 0 - 1; }
+    var code = ABACO_ERR_NONE;
+    k = _fz_u(12);
+    if (k == 0) { pos = _fz_put(&buf, pos, "+nope"); code = ABACO_ERR_UNKNOWN_VAR; }
+    if (k == 1) { pos = _fz_put(&buf, pos, "-nope(1)"); code = ABACO_ERR_UNKNOWN_FN; }
+    if (k == 2) { pos = _fz_put(&buf, pos, "*sin(1,2)"); code = ABACO_ERR_ARITY; }
+    if (k == 3) { pos = _fz_put(&buf, pos, "^if(1,2,3,4)"); code = ABACO_ERR_ARITY; }
+    store8(&buf + pos, 0);
+    k = _fz_u(5);
+    var before = "if(1,42,";
+    var after = ")";
+    if (k == 1) { before = "if(0,"; after = ",42)"; }
+    if (k == 2) { before = "42+(0&&"; }
+    if (k == 3) { before = "41+(1||"; }
+    if (k == 4) { before = "if(0,1/0&&"; after = ",42)"; }
+    var text: i64[600];
+    var p = _fz_put(&text, 0, before);
+    p = _fz_put(&text, p, &buf);
+    p = _fz_put(&text, p, after);
+    store8(&text + p, 0);
+    var way = 0;
+    while (way < 2) {
+        var r = 0;
+        if (way == 0) { r = Evaluator_eval(e, &text); } else { r = Evaluator_eval_exact(e, &text); }
+        var got = eval_err(e);
+        if (code != ABACO_ERR_NONE) {
+            if (got != code && (form == 0 || _fz_is_form(got) == 0)) {
+                _fz_puts(&text);
+                _fz_fail(": what is not chosen has an error of its own");
+            }
+        }
+        elif (got == ABACO_ERR_NONE) {
+            if (form == 1 || f64_eq(r, f64_from(42)) == 0) {
+                _fz_puts(&text);
+                _fz_fail(": what is not chosen is hidden or counts");
+            }
+        }
+        elif (form == 0 || _fz_is_form(got) == 0) { _fz_puts(&text); _fz_fail(": what is not chosen was evaluated"); }
+        way = way + 1;
+    }
+    return 0;
+}
+
+# An integer in base 16, 8 or 2, in letters of either size, with some separators.
+fn _fz_based(e) {
+    var v = _fz_rand();
+    v = (v ^ (v >> 32)) >> (1 + _fz_u(63));
+    if (_fz_u(6) == 0) { v = 9007199254740992 + _fz_u(5) - 2; }
+    var kind = _fz_u(3);
+    var shift = load8("\x04\x03\x01" + kind);
+    var digits: i64[64];
+    var n = 0;
+    var w = v;
+    while (w != 0 || n == 0) {
+        digits[n] = w & ((1 << shift) - 1);
+        w = w >> shift;
+        n = n + 1;
+    }
+    var text: i64[40];
+    var p = _fz_put(&text, 0, "1*0");
+    store8(&text + p, load8("xobXOB" + kind + 3 * _fz_u(2)));
+    p = p + 1;
+    while (_fz_u(3) == 0 && n < 64) { digits[n] = 0; n = n + 1; }
+    while (n > 0) {
+        n = n - 1;
+        store8(&text + p, load8("0123456789abcdef0123456789ABCDEF" + digits[n] + 16 * _fz_u(2)));
+        p = p + 1;
+        if (n > 0 && _fz_u(4) == 0) { store8(&text + p, 95); p = p + 1; }
+    }
+    store8(&text + p, 0);
+    _fz_expect(e, &text + 2, v <= 9007199254740992, f64_from(v), 0, 0);
+    _fz_expect(e, &text, v <= 9007199254740992, f64_from(v), 0, 0);
+    return 0;
+}
+
 # 1 when s holds a byte outside the evaluator's grammar.
 fn _fz_has_foreign(s) {
     var i = 0;
@@ -1023,6 +1569,7 @@ fn _fz_has_foreign(s) {
         if (c >= 97 && c <= 122) { ok = 1; }
         if (c == 95 || c == 46 || c == 43 || c == 45 || c == 42 || c == 47) { ok = 1; }
         if (c == 37 || c == 94 || c == 40 || c == 41 || c == 44 || c == 33) { ok = 1; }
+        if (c == 60 || c == 61 || c == 62 || c == 38 || c == 124) { ok = 1; }
         if (ok == 0) { return 1; }
         i = i + 1;
     }
@@ -1089,6 +1636,11 @@ fn main() {
         _fz_agree(ev);
         _fz_identities(ev);
         if (iter % 64 == 5) { _fz_radius(ev); }               # it takes the last pass
+        _fz_precedence(ev);
+        _fz_bits(ev);
+        _fz_comparisons(ev);
+        _fz_lazy(ev);
+        _fz_based(ev);
 
         # Whitespace idempotence + commutativity on synthesized valid exprs.
         # a in [1..1000), b in [1..1000).

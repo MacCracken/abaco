@@ -103,3 +103,13 @@ twins, `_eval_hyper` and its cost go.
   fraction just above 2^(−2^40) crashed or never ended.
 - **`floor` of a number past 2^2200** that is not known to a unit is a ball around it,
   not undecided: `floor(exp(10000))` is +Inf, as `exp(10000)` is.
+
+## Update — 2.11.0: the last pass has to have the bits
+
+The bits of the last pass come from the numbers the passes before it met. When those
+stopped early, at `sin(pi) == 0` or a `floor`, a large number behind that place was met for
+the first time on the last pass, and an equality with it was accepted at too few bits:
+`floor(sqrt(2)^2) + floor(sqrt(2)^2*((10^400-1)/10^400))` was 4 in 2.9.1 and 2.10.0, and is
+3. Now an equality is accepted only at 1,180 bits more than lie between the largest and the
+smallest number met so far; otherwise the pass is made again with them. Conditions
+([ADR 0007](0007-comparison-logic-and-bits.md)) would have made such texts common.
